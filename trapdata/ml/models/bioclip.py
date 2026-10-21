@@ -44,7 +44,7 @@ class BioCLIPFeatureExtractor(InferenceBaseClass):
     """
 
     backbone_name: str = "hf-hub:imageomics/bioclip-2.5-vith14"
-    embedding_dim: int = 1024
+    embedding_dimensions: int = 1024
     model_uri: str | None = None
     type = "feature_extractor"
     stage = 4
@@ -80,10 +80,10 @@ class BioCLIPFeatureExtractor(InferenceBaseClass):
             self.backbone_name
         )
         output_dim = clip_model.visual.output_dim
-        if output_dim != self.embedding_dim:
+        if output_dim != self.embedding_dimensions:
             raise ValueError(
                 f"{self.backbone_name} produces {output_dim}-dim embeddings, but "
-                f"{self.name} declares {self.embedding_dim}."
+                f"{self.name} declares {self.embedding_dimensions}."
             )
         encoder = NormalizedImageEncoder(clip_model).to(self.device)
         encoder.eval()
@@ -106,5 +106,5 @@ class BioCLIP25FeatureExtractor(BioCLIPFeatureExtractor):
         "L2-normalised. Adds no classification."
     )
     backbone_name = "hf-hub:imageomics/bioclip-2.5-vith14"
-    embedding_dim = 1024
+    embedding_dimensions = 1024
     model_uri = "https://huggingface.co/imageomics/bioclip-2.5-vith14"

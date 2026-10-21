@@ -43,7 +43,11 @@ from .schemas import ProcessingServiceInfoResponse, SourceImage, SourceImageResp
 @asynccontextmanager
 async def lifespan(app: fastapi.FastAPI):
     # cache the service info to be built only once at startup
-    app.state.service_info = initialize_service_info()
+    # Resolving the setting here also stops the service at startup on a typo.
+    app.state.service_info = initialize_service_info(
+        classifier_embeddings=settings.include_features,
+        embedding_extractor=resolve_embedding_extractor(),
+    )
     logger.info("Initialized service info")
     yield
     # Shutdown event: Clean up resources (if necessary)
@@ -68,7 +72,7 @@ CLASSIFIER_CHOICES = {
 }
 
 # Feature extractors that can embed every detection in any pipeline, keyed by algorithm
-# key. See the embedding_extractor request config and AMI_EMBEDDING_EXTRACTOR setting.
+# key. The AMI_EMBEDDING_EXTRACTOR setting picks one of them, or none.
 EMBEDDING_EXTRACTOR_CHOICES: dict[str, type[APIFeatureExtractor]] = {
     APIBioCLIP25FeatureExtractor.get_key(): APIBioCLIP25FeatureExtractor,
 }
@@ -107,17 +111,15 @@ def select_pipelines(
     return {slug: CLASSIFIER_CHOICES[slug] for slug in slugs}
 
 
-def resolve_embedding_extractor(
-    requested: str | None = None,
-) -> type[APIFeatureExtractor] | None:
+def resolve_embedding_extractor() -> type[APIFeatureExtractor] | None:
     """
-    Return the feature extractor that should embed every detection, or None.
+    Return the feature extractor that the AMI_EMBEDDING_EXTRACTOR setting names, or
+    None when it names none. An unknown key raises ValueError.
 
-    A key in the request wins; otherwise the AMI_EMBEDDING_EXTRACTOR setting applies.
-    An empty key means none. An unknown key raises ValueError.
+    It is a deployment setting, not a request option, so /info and every response
+    describe the same algorithms. Antenna sends no request config in async mode.
     """
-    key = settings.embedding_extractor if requested is None else requested
-    key = (key or "").strip()
+    key = settings.embedding_extractor.strip()
     if not key:
         return None
     if key not in EMBEDDING_EXTRACTOR_CHOICES:
@@ -217,20 +219,24 @@ def make_extractor_config_response(
         description=Extractor.description,
         category_map=None,
         uri=Extractor.model_uri,
-        embedding_dimensions=Extractor.embedding_dim,
+        embedding_dimensions=Extractor.embedding_dimensions,
     )
 
 
 def make_pipeline_config_response(
     Classifier: type[APIMothClassifier],
     slug: str,
-    include_embedding_extractor: bool = True,
+    *,
+    classifier_embeddings: bool = False,
+    embedding_extractor: type[APIFeatureExtractor] | None = None,
 ) -> PipelineConfigResponse:
     """
     Create a configuration for an entire pipeline, given a species classifier class.
 
-    The AMI_EMBEDDING_EXTRACTOR setting adds its extractor to classifier pipelines
-    only when include_embedding_extractor is on, because only the API runs it.
+    classifier_embeddings says whether the species classifier sends its backbone
+    vector for every detection, and embedding_extractor names the feature extractor
+    that embeds every detection, if the caller runs one. Each declares its vector
+    length only when it sends vectors.
     """
     algorithms = []
 
@@ -253,12 +259,12 @@ def make_pipeline_config_response(
         batch_size=settings.classification_batch_size,
         num_workers=settings.num_workers,
         terminal=True,
+        include_embeddings=classifier_embeddings,
     )
     algorithms.append(make_algorithm_config_response(classifier))
 
-    Extractor = resolve_embedding_extractor() if include_embedding_extractor else None
-    if Extractor:
-        algorithms.append(make_extractor_config_response(Extractor))
+    if embedding_extractor:
+        algorithms.append(make_extractor_config_response(embedding_extractor))
 
     return PipelineConfigResponse(
         name=classifier.name,
@@ -317,24 +323,7 @@ async def process(data: PipelineRequest) -> PipelineResponse:
 
     start_time = time.time()
 
-    try:
-        Extractor = resolve_embedding_extractor(data.config.embedding_extractor)
-    except ValueError as e:
-        raise fastapi.HTTPException(status_code=422, detail=str(e)) from e
-
-    Advertised = resolve_embedding_extractor()
-    if Extractor and Extractor is not Advertised:
-        # Antenna rejects a result that names an algorithm the pipeline does not
-        # list in /info, so only the extractor from the setting may be requested.
-        raise fastapi.HTTPException(
-            status_code=422,
-            detail=(
-                f"Embedding extractor {Extractor.get_key()} is not offered by the "
-                f"{data.pipeline} pipeline on this service. Offered: "
-                f"{Advertised.get_key() if Advertised else 'none'}."
-            ),
-        )
-
+    Extractor = resolve_embedding_extractor()
     Classifier = CLASSIFIER_CHOICES[str(data.pipeline)]
 
     detector = APIMothDetector(
@@ -351,11 +340,6 @@ async def process(data: PipelineRequest) -> PipelineResponse:
     detections_for_terminal_classifier: list[DetectionResponse] = []
     detections_to_return: list[DetectionResponse] = []
     non_moth_detections: list[DetectionResponse] = []
-    features_for_all_detections = (
-        data.config.features_for_all_detections
-        if data.config.features_for_all_detections is not None
-        else settings.features_for_all_detections
-    )
 
     if should_filter_detections(Classifier):
         filter = MothClassifierBinary(
@@ -366,9 +350,6 @@ async def process(data: PipelineRequest) -> PipelineResponse:
             # single=True if len(detector_results) == 1 else False,
             single=True,  # @TODO solve issues with reading images in multiprocessing
             terminal=False,
-            # The binary gate has no backbone hook, so only logits are worth
-            # passing on; asking it for features would return nothing.
-            include_logits=data.config.include_logits,
         )
         filter.run()
         algorithms_used[filter.get_key()] = make_algorithm_response(filter)
@@ -408,9 +389,7 @@ async def process(data: PipelineRequest) -> PipelineResponse:
         # single=True if len(filtered_detections) == 1 else False,
         single=True,  # @TODO solve issues with reading images in multiprocessing
         example_config_param=data.config.example_config_param,
-        include_features=data.config.include_features,
-        include_logits=data.config.include_logits,
-        include_embeddings=features_for_all_detections,
+        include_embeddings=settings.include_features,
         terminal=True,
         # critera=data.config.criteria, # @TODO another approach to intermediate filter models
     )
@@ -511,24 +490,27 @@ async def readyz():
 
 def initialize_service_info(
     pipelines: list[str] | None = None,
-    include_embedding_extractor: bool = True,
+    *,
+    classifier_embeddings: bool,
+    embedding_extractor: type[APIFeatureExtractor] | None,
 ) -> ProcessingServiceInfoResponse:
     """
     Describe the pipelines this service offers, for the /info endpoint and for
     registering the pipelines with Antenna.
 
     Describing a pipeline loads its models into memory, so only the pipelines chosen
-    by select_pipelines are included. The worker registers its pipelines with
-    include_embedding_extractor off, because it does not run the extractor, and
-    Antenna must not record an algorithm that never produces output.
+    by select_pipelines are included. The caller says whether its species classifier
+    sends vectors (the AMI_INCLUDE_FEATURES setting) and which feature extractor it
+    runs on every detection, or None: the API runs the one from the setting, and the
+    Antenna worker runs none. Antenna must not record an algorithm that never
+    produces output, so each path describes only what it returns.
     """
-    # Check the setting here, so a typo stops the service at startup.
-    resolve_embedding_extractor()
     pipeline_configs = [
         make_pipeline_config_response(
             classifier_class,
             slug=key,
-            include_embedding_extractor=include_embedding_extractor,
+            classifier_embeddings=classifier_embeddings,
+            embedding_extractor=embedding_extractor,
         )
         for key, classifier_class in select_pipelines(pipelines).items()
     ]

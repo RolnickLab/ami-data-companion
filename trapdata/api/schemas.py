@@ -92,22 +92,13 @@ class ClassificationResponse(pydantic.BaseModel):
         ),
         repr=False,  # Too long to display in the repr
     )
-    logits: list[float] | None = pydantic.Field(
-        default=None,
+    logits: list[float] = pydantic.Field(
+        default_factory=list,
         description=(
-            "Raw logits (unnormalized model outputs) for each class. "
-            "Omitted when include_logits=false in the pipeline config."
+            "The raw logits output by the model, before any calibration or "
+            "normalization."
         ),
-        repr=False,
-    )
-    features: list[float] | None = pydantic.Field(
-        default=None,
-        description=(
-            "Feature vector (embedding) extracted from the model backbone before "
-            "the classification head. Only included when include_features=true in "
-            "the pipeline config."
-        ),
-        repr=False,
+        repr=False,  # Too long to display in the repr
     )
     inference_time: float | None = None
     algorithm: AlgorithmReference
@@ -143,11 +134,10 @@ class DetectionResponse(pydantic.BaseModel):
     embeddings: list[EmbeddingResponse] | None = pydantic.Field(
         default=None,
         description=(
-            "Feature vectors for this detection, at most one per algorithm key. "
-            "Present when features_for_all_detections or embedding_extractor is on; "
-            "every detection then has one, including those the moth/non-moth filter "
-            "rejected. Vectors are "
-            "comparable only when their algorithm keys match."
+            "Feature vectors for this detection, at most one per algorithm key. Every "
+            "algorithm in the pipeline that declares embedding_dimensions in /info "
+            "sends one for every detection, including those the moth/non-moth filter "
+            "rejected. Vectors are comparable only when their algorithm keys match."
         ),
     )
 
@@ -267,7 +257,9 @@ class AlgorithmConfigResponse(pydantic.BaseModel):
         default=None,
         description=(
             "The length of the feature vectors this algorithm returns in detection "
-            "embeddings. Antenna stores vectors only from algorithms that declare it."
+            "embeddings. When it is set, every detection gets a vector of this length "
+            "from the algorithm; when it is None, the algorithm sends none. Antenna "
+            "stores vectors only from algorithms that declare it."
         ),
     )
 
@@ -281,45 +273,6 @@ class PipelineConfigRequest(pydantic.BaseModel):
         default=None,
         description="Example of a configuration parameter for a pipeline.",
         examples=[3],
-    )
-    include_features: bool = pydantic.Field(
-        default=False,
-        description=(
-            "Whether to include feature vectors (embeddings) in classification "
-            "responses. Feature vectors are 2048-dim floats extracted from the "
-            "model backbone. Disabled by default to reduce response size."
-        ),
-    )
-    include_logits: bool = pydantic.Field(
-        default=True,
-        description=(
-            "Whether to include raw logits in classification responses. "
-            "Logits are the unnormalized model outputs before softmax. "
-            "On by default: downstream consumers re-score classifications from "
-            "them. Turn it off to reduce response size."
-        ),
-    )
-    features_for_all_detections: bool | None = pydantic.Field(
-        default=None,
-        description=(
-            "Whether to attach a feature vector from the species classifier's "
-            "backbone to every detection, as an item in `embeddings`. Detections "
-            "the moth/non-moth filter rejected get the vector but no species "
-            "classification, which costs one more backbone pass each. When "
-            "omitted, the service's AMI_FEATURES_FOR_ALL_DETECTIONS setting applies."
-        ),
-    )
-    embedding_extractor: str | None = pydantic.Field(
-        default=None,
-        description=(
-            "Key of a feature extractor that attaches an embedding to every "
-            "detection, as an item in `embeddings`, in addition to any other vector. "
-            "It adds no classification. An empty string turns it off. When omitted, "
-            "the service's AMI_EMBEDDING_EXTRACTOR setting applies. Only the "
-            "extractor that the pipeline lists in /info can be requested; any other "
-            "key returns HTTP 422."
-        ),
-        examples=["bioclip_2_5_embeddings"],
     )
 
 

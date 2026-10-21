@@ -27,13 +27,13 @@ from trapdata.api.api import (
     make_pipeline_config_response,
 )
 from trapdata.api.models.feature_extraction import APIBioCLIP25FeatureExtractor
-from trapdata.api.schemas import PipelineConfigRequest, SourceImageRequest
+from trapdata.api.schemas import SourceImageRequest
 from trapdata.api.tests.image_server import StaticFileTestServer
 from trapdata.ml.models.bioclip import BioCLIPFeatureExtractor
 from trapdata.tests import TEST_IMAGES_BASE_PATH
 
 EXTRACTOR_KEY = "bioclip_2_5_embeddings"
-DIM = APIBioCLIP25FeatureExtractor.embedding_dim
+DIM = APIBioCLIP25FeatureExtractor.embedding_dimensions
 # The binary filter rejects some of the detections in this frame.
 IMAGE = "panama/01-20231110214539-snapshot.jpg"
 CLASSIFIER_PIPELINE = "quebec_vermont_moths_2023"
@@ -99,23 +99,16 @@ class TestEmbeddingExtractorInAClassifierPipeline(_APITestCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        # The service advertises the extractor, so a request may turn it on or off.
-        cls.setting = patch.object(api.settings, "embedding_extractor", EXTRACTOR_KEY)
-        cls.setting.start()
-        cls.off = cls._run(PipelineConfigRequest(embedding_extractor=""))
-        cls.on = cls._run(PipelineConfigRequest(embedding_extractor=EXTRACTOR_KEY))
+        with patch.object(api.settings, "embedding_extractor", ""):
+            cls.off = cls._run()
+        with patch.object(api.settings, "embedding_extractor", EXTRACTOR_KEY):
+            cls.on = cls._run()
 
     @classmethod
-    def tearDownClass(cls):
-        cls.setting.stop()
-        super().tearDownClass()
-
-    @classmethod
-    def _run(cls, config: PipelineConfigRequest) -> PipelineResponse:
+    def _run(cls) -> PipelineResponse:
         request = PipelineRequest(
             pipeline=PipelineChoice[CLASSIFIER_PIPELINE],
             source_images=[cls.image()],
-            config=config,
         )
         response = cls.post(request)
         assert response.status_code == 200, response.text
@@ -152,42 +145,28 @@ class TestEmbeddingExtractorInAClassifierPipeline(_APITestCase):
         self.assertEqual(classifications(self.on), classifications(self.off))
         self.assertTrue(all(d.embeddings is None for d in self.off.detections))
 
-    def test_unknown_extractor_is_rejected(self):
-        request = PipelineRequest(
-            pipeline=PipelineChoice[CLASSIFIER_PIPELINE],
-            source_images=[self.image()],
-            config=PipelineConfigRequest(embedding_extractor="not_an_extractor"),
-        )
-        response = self.post(request)
-        self.assertEqual(response.status_code, 422)
-        self.assertIn(EXTRACTOR_KEY, response.text)
 
-    def test_an_extractor_the_pipeline_does_not_advertise_is_rejected(self):
-        request = PipelineRequest(
-            pipeline=PipelineChoice[CLASSIFIER_PIPELINE],
-            source_images=[self.image()],
-            config=PipelineConfigRequest(embedding_extractor=EXTRACTOR_KEY),
-        )
-        with patch.object(api.settings, "embedding_extractor", ""):
-            response = self.post(request)
-        self.assertEqual(response.status_code, 422)
-        self.assertIn("not offered", response.text)
-
-
-def test_setting_advertises_the_extractor_in_classifier_pipelines(monkeypatch):
+def test_the_extractor_is_advertised_only_by_a_path_that_runs_it():
     Classifier = api.select_pipelines(["moth_binary"])["moth_binary"]
 
-    monkeypatch.setattr(api.settings, "embedding_extractor", "")
     keys = [a.key for a in make_pipeline_config_response(Classifier, "x").algorithms]
     assert EXTRACTOR_KEY not in keys
 
-    monkeypatch.setattr(api.settings, "embedding_extractor", EXTRACTOR_KEY)
-    algorithms = make_pipeline_config_response(Classifier, "x").algorithms
+    algorithms = make_pipeline_config_response(
+        Classifier, "x", embedding_extractor=APIBioCLIP25FeatureExtractor
+    ).algorithms
     extractor = [a for a in algorithms if a.key == EXTRACTOR_KEY]
     assert len(extractor) == 1
     assert extractor[0].task_type == "embedding"
     assert extractor[0].category_map is None
     assert extractor[0].embedding_dimensions == DIM
+
+
+def test_the_setting_picks_the_extractor(monkeypatch):
+    monkeypatch.setattr(api.settings, "embedding_extractor", EXTRACTOR_KEY)
+    assert api.resolve_embedding_extractor() is APIBioCLIP25FeatureExtractor
+    monkeypatch.setattr(api.settings, "embedding_extractor", "")
+    assert api.resolve_embedding_extractor() is None
 
 
 def test_invalid_setting_is_rejected(monkeypatch):
@@ -225,12 +204,9 @@ def test_backbone_with_the_wrong_dimension_is_rejected(monkeypatch):
             APIBioCLIP25FeatureExtractor(source_images=[], device="cpu")
 
 
-def test_worker_registration_never_advertises_the_extractor(monkeypatch):
-    # The async worker does not run the extractor, so registering it would make
-    # Antenna wait for output that never arrives.
+def _register_worker_pipelines(monkeypatch, pipelines: str, include_features: bool):
     from trapdata.antenna import registration
 
-    monkeypatch.setattr(api.settings, "embedding_extractor", EXTRACTOR_KEY)
     registered = []
     monkeypatch.setattr(
         registration,
@@ -240,20 +216,51 @@ def test_worker_registration_never_advertises_the_extractor(monkeypatch):
     worker_settings = SimpleNamespace(
         antenna_api_base_url="http://antenna.test/api/v2",
         antenna_api_auth_token="token",
-        pipelines="moth_binary",
+        pipelines=pipelines,
+        include_features=include_features,
     )
     registration.register_pipelines([1], "test service", worker_settings)
+    return registered
+
+
+def test_worker_registration_never_advertises_the_extractor(monkeypatch):
+    # The async worker does not run the extractor, so registering it would make
+    # Antenna wait for output that never arrives.
+    monkeypatch.setattr(api.settings, "embedding_extractor", EXTRACTOR_KEY)
+    registered = _register_worker_pipelines(monkeypatch, "moth_binary", False)
 
     assert [p.slug for p in registered] == ["moth_binary"]
     task_types = [a.task_type for p in registered for a in p.algorithms]
     assert "embedding" not in task_types
 
 
-def test_a_classifier_with_a_backbone_declares_its_vector_length():
-    """Antenna stores a model's vectors only when /info declares their length."""
+@pytest.mark.parametrize("include_features, declared", [(True, 2048), (False, None)])
+def test_worker_registration_declares_the_classifier_vectors_it_sends(
+    monkeypatch, include_features, declared
+):
+    """The worker sends the classifier's vectors exactly when AMI_INCLUDE_FEATURES is
+    on (see test_worker.py), so its registration declares a length exactly then."""
+    (pipeline,) = _register_worker_pipelines(
+        monkeypatch, "global_moths_2024", include_features
+    )
+    by_task = {a.task_type: a.embedding_dimensions for a in pipeline.algorithms}
+    assert by_task["classification"] == declared
+    assert by_task["localization"] is None
+
+
+@pytest.mark.parametrize(
+    "classifier_embeddings, declared", [(True, 2048), (False, None)]
+)
+def test_a_classifier_declares_its_vector_length_only_when_it_sends_vectors(
+    classifier_embeddings, declared
+):
+    """Declared means always sent: Antenna re-sends captures whose detections lack a
+    vector from an algorithm that declares a length, so none is declared when off."""
     Classifier = api.select_pipelines(["global_moths_2024"])["global_moths_2024"]
-    algorithms = make_pipeline_config_response(Classifier, "x").algorithms
-    declared = {a.name: a.embedding_dimensions for a in algorithms}
-    assert declared[Classifier.name] == 2048
+    algorithms = make_pipeline_config_response(
+        Classifier, "x", classifier_embeddings=classifier_embeddings
+    ).algorithms
+    declared_by_name = {a.name: a.embedding_dimensions for a in algorithms}
+    assert declared_by_name[Classifier.name] == declared
     localizers = [a for a in algorithms if a.task_type == "localization"]
     assert [a.embedding_dimensions for a in localizers] == [None]

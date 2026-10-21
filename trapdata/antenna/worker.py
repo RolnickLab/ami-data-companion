@@ -512,9 +512,7 @@ def _process_job(
                 classifier = classifier_class(
                     source_images=[],
                     detections=[],
-                    include_features=settings.include_features,
-                    include_logits=settings.include_logits,
-                    include_embeddings=settings.features_for_all_detections,
+                    include_embeddings=settings.include_features,
                 )
                 detector = APIMothDetector([])
                 result_poster = ResultPoster(max_pending=MAX_PENDING_POSTS)
@@ -524,9 +522,6 @@ def _process_job(
                         source_images=[],
                         detections=[],
                         terminal=False,
-                        # See the note in api.py: the binary gate can return
-                        # logits but not features.
-                        include_logits=settings.include_logits,
                     )
 
             assert detector is not None, "Detector not initialized"

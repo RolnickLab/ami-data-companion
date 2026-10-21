@@ -254,7 +254,7 @@ class TestProcessJobIntegration(TestCase):
     def setUp(self):
         antenna_api_server.reset()
 
-    def _make_settings(self, features_for_all_detections: bool = False):
+    def _make_settings(self, include_features: bool = False):
         """Create mock settings for worker."""
         settings = MagicMock()
         settings.antenna_api_base_url = "http://testserver/api/v2"
@@ -263,12 +263,10 @@ class TestProcessJobIntegration(TestCase):
         settings.num_workers = 0  # Disable multiprocessing for tests
         settings.localization_batch_size = 2  # Real integer for batch processing
         # A bare MagicMock attribute is truthy, which would switch this on.
-        settings.features_for_all_detections = features_for_all_detections
+        settings.include_features = include_features
         return settings
 
-    def _process_frame_with_rejected_crops(
-        self, job_id: int, features_for_all_detections: bool
-    ):
+    def _process_frame_with_rejected_crops(self, job_id: int, include_features: bool):
         """Run the worker on one frame in which the binary filter rejects some crops."""
         url = self.file_server.get_url("panama/01-20231110214539-snapshot.jpg")
         task = AntennaPipelineProcessingTask(
@@ -279,13 +277,13 @@ class TestProcessJobIntegration(TestCase):
             _process_job(
                 "quebec_vermont_moths_2023",
                 job_id,
-                self._make_settings(features_for_all_detections),
+                self._make_settings(include_features),
                 device=torch.device("cpu"),
             )
         (task_result,) = antenna_api_server.get_posted_results(job_id)
         return task_result.result.detections
 
-    def test_features_for_all_detections_reaches_rejected_crops(self):
+    def test_include_features_reaches_rejected_crops(self):
         """Every crop gets one species-classifier vector; rejected crops keep only
         the filter's non-terminal label."""
         species_key = CLASSIFIER_CHOICES["quebec_vermont_moths_2023"].get_key()
@@ -304,7 +302,7 @@ class TestProcessJobIntegration(TestCase):
             assert keys == [MothClassifierBinary.get_key()]
             assert detection.classifications[0].terminal is False
 
-    def test_no_embeddings_when_features_for_all_detections_is_off(self):
+    def test_no_embeddings_when_include_features_is_off(self):
         detections = self._process_frame_with_rejected_crops(111, False)
         assert detections
         assert all(d.embeddings is None for d in detections)
@@ -468,7 +466,7 @@ class TestWorkerEndToEnd(TestCase):
         settings.antenna_api_batch_size = 2
         settings.num_workers = 0
         settings.localization_batch_size = 2  # Real integer for batch processing
-        settings.features_for_all_detections = False
+        settings.include_features = False
         return settings
 
     def test_full_workflow_with_real_inference(self):

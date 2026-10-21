@@ -44,27 +44,27 @@ class APIMothClassifier(
         detections: typing.Iterable[DetectionResponse],
         terminal: bool = True,
         *args,
-        include_features: bool = False,
-        include_logits: bool = True,
         include_embeddings: bool = False,
         **kwargs,
     ):
         self.source_images = source_images
         self.detections = list(detections)
         self.terminal = terminal
-        self.include_features = include_features
-        self.include_logits = include_logits
         self.include_embeddings = include_embeddings
         self._embedding_only = False
         self._last_features: torch.Tensor | None = None
         self.results: list[DetectionResponse] = []
         super().__init__(*args, **kwargs)
-        if (include_features or include_embeddings) and not self.supports_features():
+        if include_embeddings and not self.supports_features():
             logger.warning(
                 f"{self.__class__.__name__} has no feature extractor, so "
-                "detections will be returned without features or embeddings. "
+                "detections will be returned without embeddings. "
                 "Only classifiers built on Resnet50TimmClassifier support them."
             )
+        if not self.produces_embeddings:
+            # Declared means always sent: Antenna re-sends every capture whose
+            # detections lack a vector from an algorithm that declares a length.
+            self.embedding_dimensions = None
         logger.info(
             f"Initialized {self.__class__.__name__} with {len(self.detections)} "
             "detections"
@@ -74,8 +74,8 @@ class APIMothClassifier(
     def supports_features(cls) -> bool:
         """Whether this classifier can return backbone features at all.
 
-        Lets callers tell "features were switched off" apart from "this model
-        cannot produce them", which otherwise both look like ``features=None``.
+        Lets callers tell "embeddings were switched off" apart from "this model
+        cannot produce them", which otherwise both look like no vector.
         """
         return cls.forward_with_features is not InferenceBaseClass.forward_with_features
 
@@ -106,7 +106,7 @@ class APIMothClassifier(
         these two methods directly.
         """
         batch_input = batch.to(self.device, non_blocking=True)
-        if self.include_features or self.include_embeddings:
+        if self.produces_embeddings:
             logits, self._last_features = self.forward_with_features(batch_input)
         else:
             logits, self._last_features = self.model(batch_input), None
@@ -114,8 +114,8 @@ class APIMothClassifier(
 
     def post_process_batch(self, batch_output: torch.Tensor) -> list[ClassifierResult]:
         """
-        Return ClassifierResult objects with labels, scores, and
-        optional logits and feature vectors for each image in the batch.
+        Return the labels, softmax/calibrated scores, the original logits and, when
+        embeddings are on, the backbone feature vector for each image in the batch.
         """
         logits = batch_output
         features = self._last_features
@@ -131,7 +131,7 @@ class APIMothClassifier(
             ]
         predictions = torch.nn.functional.softmax(logits, dim=1)
         predictions = predictions.cpu().numpy()
-        logits_cpu = logits.cpu() if self.include_logits else None
+        logits = logits.cpu()
         if features is not None:
             features = features.cpu()
 
@@ -140,7 +140,7 @@ class APIMothClassifier(
         for i, pred in enumerate(predictions):
             class_indices = np.arange(len(pred))
             labels = [self.category_map[idx] for idx in class_indices]
-            logit = logits_cpu[i].tolist() if logits_cpu is not None else None
+            logit = logits[i].tolist()
             feature_vec = features[i].tolist() if features is not None else None
 
             result = ClassifierResult(
@@ -222,15 +222,14 @@ class APIMothClassifier(
             classification=self.get_best_label(predictions),
             scores=predictions.scores,
             logits=predictions.logit,
-            features=predictions.features if self.include_features else None,
             inference_time=seconds_per_item,
             algorithm=AlgorithmReference(name=self.name, key=self.get_key()),
             timestamp=datetime.datetime.now(),
             terminal=self.terminal,
         )
         self.update_classification(detection, classification)
-        if self.include_embeddings and predictions.features is not None:
-            self._attach_embedding(detection, predictions.features)
+        if self.produces_embeddings:
+            self._attach_embedding(detection, detection_idx, predictions)
         return detection
 
     def update_detection_embedding(
@@ -245,14 +244,8 @@ class APIMothClassifier(
         vector, but a species label would compete with the filter's label for the
         determination downstream.
         """
-        if predictions.features is None:
-            raise ValueError(
-                f"{self.name} returned no features for detection {detection_idx}; "
-                "embeddings need a classifier with a backbone hook and "
-                "include_embeddings=True."
-            )
         detection = self._get_detection(image_id, detection_idx)
-        self._attach_embedding(detection, predictions.features)
+        self._attach_embedding(detection, detection_idx, predictions)
         return detection
 
     def _get_detection(self, image_id: str, detection_idx: int) -> DetectionResponse:
@@ -265,10 +258,22 @@ class APIMothClassifier(
         return detection
 
     def _attach_embedding(
-        self, detection: DetectionResponse, features: list[float]
+        self,
+        detection: DetectionResponse,
+        detection_idx: int,
+        predictions: ClassifierResult,
     ) -> None:
+        if not self.produces_embeddings or predictions.features is None:
+            raise ValueError(
+                f"{self.name} returned no features for detection {detection_idx}; "
+                "embeddings need a classifier with a backbone hook and "
+                "include_embeddings=True."
+            )
         attach_embedding(
-            detection, features, AlgorithmReference(name=self.name, key=self.get_key())
+            detection,
+            predictions.features,
+            AlgorithmReference(name=self.name, key=self.get_key()),
+            self.embedding_dimensions,
         )
 
     def embed(

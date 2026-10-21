@@ -19,8 +19,18 @@ def attach_embedding(
     detection: DetectionResponse,
     features: list[float],
     algorithm: AlgorithmReference,
+    dimensions: int | None,
 ) -> None:
-    """Set this algorithm's vector on a detection, replacing any earlier one from it."""
+    """Set this algorithm's vector on a detection, replacing any earlier one from it.
+
+    The vector must have the length the algorithm declares in /info. Antenna fails
+    the whole job on a vector of any other length, so a mismatch is raised here.
+    """
+    if len(features) != dimensions:
+        raise ValueError(
+            f"{algorithm.key} returned a {len(features)}-dim vector but declares "
+            f"{dimensions}"
+        )
     others = [e for e in detection.embeddings or [] if e.algorithm.key != algorithm.key]
     embedding = EmbeddingResponse(features=features, algorithm=algorithm)
     detection.embeddings = others + [embedding]
@@ -75,7 +85,7 @@ class APIFeatureExtractor(APIInferenceBaseClass):
                     f"Detection index {detection_idx} has mismatched image_id: "
                     f"expected '{image_id}', got '{detection.source_image_id}'"
                 )
-            attach_embedding(detection, features, algorithm)
+            attach_embedding(detection, features, algorithm, self.embedding_dimensions)
         self.results = self.detections
 
     def embed(
