@@ -3,7 +3,6 @@ Fast API interface for processing images through the localization and classifica
 pipelines.
 """
 
-import datetime
 import enum
 import time
 from contextlib import asynccontextmanager
@@ -33,7 +32,6 @@ from .models.localization import APIMothDetector
 from .schemas import (
     AlgorithmCategoryMapResponse,
     AlgorithmConfigResponse,
-    DetectionRequest,
     DetectionResponse,
     PipelineConfigResponse,
 )
@@ -75,18 +73,6 @@ EMBEDDING_EXTRACTOR_CHOICES: dict[str, type[APIFeatureExtractor]] = {
     APIBioCLIP25FeatureExtractor.get_key(): APIBioCLIP25FeatureExtractor,
 }
 
-# Pipelines that only embed. They add no classification, and when a request carries
-# existing detections they embed those boxes instead of running the detector.
-FEATURE_PIPELINE_CHOICES: dict[str, type[APIFeatureExtractor]] = {
-    "bioclip_2_5_features": APIBioCLIP25FeatureExtractor,
-}
-
-# Every pipeline slug this service knows, classifier and feature-only alike.
-ALL_PIPELINE_CHOICES: dict[str, type[APIMothClassifier] | type[APIFeatureExtractor]] = {
-    **CLASSIFIER_CHOICES,
-    **FEATURE_PIPELINE_CHOICES,
-}
-
 
 def parse_pipeline_setting(value: str) -> list[str]:
     """Split the AMI_PIPELINES setting, a comma-separated list of slugs, into slugs."""
@@ -95,7 +81,7 @@ def parse_pipeline_setting(value: str) -> list[str]:
 
 def select_pipelines(
     slugs: list[str] | None = None,
-) -> dict[str, type[APIMothClassifier] | type[APIFeatureExtractor]]:
+) -> dict[str, type[APIMothClassifier]]:
     """
     Return the pipelines this service offers, keyed by slug.
 
@@ -103,33 +89,22 @@ def select_pipelines(
     takes time, so a deployment can offer a subset. The slugs come from the argument when one is given,
     such as the worker's --pipeline option, and otherwise from the AMI_PIPELINES
     setting, a comma-separated list. When neither names a pipeline, every pipeline in
-    ALL_PIPELINE_CHOICES is offered. An unknown slug raises ValueError, so a typo
-    stops the service at startup instead of quietly leaving a pipeline out.
+    CLASSIFIER_CHOICES is offered. An unknown slug raises ValueError, so a typo stops
+    the service at startup instead of quietly leaving a pipeline out.
     """
     from_setting = slugs is None
     if slugs is None:
         slugs = parse_pipeline_setting(settings.pipelines)
     if not slugs:
-        return dict(ALL_PIPELINE_CHOICES)
-    unknown = [slug for slug in slugs if slug not in ALL_PIPELINE_CHOICES]
+        return dict(CLASSIFIER_CHOICES)
+    unknown = [slug for slug in slugs if slug not in CLASSIFIER_CHOICES]
     if unknown:
         where = " in the AMI_PIPELINES setting" if from_setting else ""
         raise ValueError(
             f"Unknown pipeline(s){where}: {', '.join(unknown)}. "
-            f"Must be one of: {', '.join(ALL_PIPELINE_CHOICES)}"
+            f"Must be one of: {', '.join(CLASSIFIER_CHOICES)}"
         )
-    return {slug: ALL_PIPELINE_CHOICES[slug] for slug in slugs}
-
-
-def classifier_pipelines(slugs: list[str]) -> list[str]:
-    """
-    Keep the pipelines the Antenna worker can run, which is every pipeline except the
-    feature-only ones, since those are served by the API alone.
-    """
-    skipped = [slug for slug in slugs if slug in FEATURE_PIPELINE_CHOICES]
-    if skipped:
-        logger.info(f"The worker does not run feature-only pipelines: {skipped}")
-    return [slug for slug in slugs if slug not in FEATURE_PIPELINE_CHOICES]
+    return {slug: CLASSIFIER_CHOICES[slug] for slug in slugs}
 
 
 def resolve_embedding_extractor(
@@ -166,7 +141,7 @@ def _offered_pipeline_slugs() -> list[str]:
     try:
         return list(select_pipelines())
     except ValueError:
-        return list(ALL_PIPELINE_CHOICES)
+        return list(CLASSIFIER_CHOICES)
 
 
 _offered_pipeline_choices = {slug: slug for slug in _offered_pipeline_slugs()}
@@ -247,13 +222,12 @@ def make_extractor_config_response(
 
 
 def make_pipeline_config_response(
-    Classifier: type[APIMothClassifier] | type[APIFeatureExtractor],
+    Classifier: type[APIMothClassifier],
     slug: str,
     include_embedding_extractor: bool = True,
 ) -> PipelineConfigResponse:
     """
-    Create a configuration for an entire pipeline, given its species classifier class,
-    or its feature extractor class for a feature-only pipeline.
+    Create a configuration for an entire pipeline, given a species classifier class.
 
     The AMI_EMBEDDING_EXTRACTOR setting adds its extractor to classifier pipelines
     only when include_embedding_extractor is on, because only the API runs it.
@@ -264,19 +238,6 @@ def make_pipeline_config_response(
         source_images=[],
     )
     algorithms.append(make_algorithm_config_response(detector))
-
-    if slug in FEATURE_PIPELINE_CHOICES:
-        algorithms.append(make_extractor_config_response(Classifier))
-        return PipelineConfigResponse(
-            name=f"{Classifier.name} only",
-            slug=slug,
-            description=(
-                f"{Classifier.description} Embeds the detections sent with the "
-                "request without re-detecting; detects first when none are sent."
-            ),
-            version=1,
-            algorithms=algorithms,
-        )
 
     if should_filter_detections(Classifier):
         binary_classifier = MothClassifierBinary(
@@ -360,15 +321,6 @@ async def process(data: PipelineRequest) -> PipelineResponse:
         Extractor = resolve_embedding_extractor(data.config.embedding_extractor)
     except ValueError as e:
         raise fastapi.HTTPException(status_code=422, detail=str(e)) from e
-
-    if str(data.pipeline) in FEATURE_PIPELINE_CHOICES:
-        return run_feature_pipeline(
-            data,
-            FEATURE_PIPELINE_CHOICES[str(data.pipeline)],
-            source_images,
-            source_image_results,
-            start_time,
-        )
 
     Advertised = resolve_embedding_extractor()
     if Extractor and Extractor is not Advertised:
@@ -514,86 +466,6 @@ def embed_detections(
         single=True,  # @TODO solve issues with reading images in multiprocessing
     )
     return extractor.embed(detections)
-
-
-def detections_from_request(
-    requested: list[DetectionRequest],
-    source_images: list[SourceImage],
-    source_image_results: list[SourceImageResponse],
-) -> list[DetectionResponse]:
-    """
-    Turn the request's existing detections into response detections, boxes unchanged.
-
-    A detection without a box, or with a box of no area, cannot be cropped and is
-    left out. A detection whose image is missing from the request's source images
-    adds that image.
-    """
-    known_ids = {image.id for image in source_images}
-    detections = []
-    for detection in requested:
-        bbox = detection.bbox
-        if bbox is None or bbox.x1 >= bbox.x2 or bbox.y1 >= bbox.y2:
-            continue
-        image = detection.source_image
-        if image.id not in known_ids:
-            known_ids.add(image.id)
-            source_images.append(SourceImage(**image.model_dump()))
-            source_image_results.append(SourceImageResponse(**image.model_dump()))
-        detections.append(
-            DetectionResponse(
-                source_image_id=image.id,
-                bbox=detection.bbox,
-                algorithm=detection.algorithm,
-                crop_image_url=detection.crop_image_url,
-                timestamp=datetime.datetime.now(),
-            )
-        )
-    skipped = len(requested) - len(detections)
-    if skipped:
-        logger.info(
-            f"Skipped {skipped} requested detections without a box that has an area"
-        )
-    return detections
-
-
-def run_feature_pipeline(
-    data: PipelineRequest,
-    Extractor: type[APIFeatureExtractor],
-    source_images: list[SourceImage],
-    source_image_results: list[SourceImageResponse],
-    start_time: float,
-) -> PipelineResponse:
-    """
-    Embed every detection and classify none of them.
-
-    Detections sent with the request are embedded as they are, and the detector does
-    not run; without them, the detector runs first.
-    """
-    if data.detections:
-        detections = detections_from_request(
-            data.detections, source_images, source_image_results
-        )
-    else:
-        detector = APIMothDetector(
-            source_images=source_images,
-            batch_size=settings.localization_batch_size,
-            num_workers=settings.num_workers,
-            single=True,  # @TODO solve issues with reading images in multiprocessing
-        )
-        detections = detector.run()
-
-    embed_detections(Extractor, source_images, detections)
-    seconds_elapsed = float(time.time() - start_time)
-    logger.info(
-        f"Embedded {len(detections)} detections from {len(source_images)} images "
-        f"in {seconds_elapsed:.2f} seconds"
-    )
-    return PipelineResponse(
-        pipeline=data.pipeline,
-        source_images=source_image_results,
-        detections=detections,
-        total_time=seconds_elapsed,
-    )
 
 
 @app.get("/info", tags=["services"])

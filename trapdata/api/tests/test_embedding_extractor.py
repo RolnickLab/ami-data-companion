@@ -1,9 +1,8 @@
-"""BioCLIP embeddings for every detection, and embedding existing detections.
+"""BioCLIP embeddings for every detection.
 
 Tracking compares vectors from one feature extractor across captures, so every
 detection needs one, whatever the moth/non-moth filter made of it, and none may gain a
-classification from it. A feature-only pipeline must also embed boxes that already
-exist without re-detecting, or its vectors could not be matched back to them.
+classification from it.
 
 The BioCLIP backbone is replaced by a small deterministic encoder, so these tests never
 download it. The detector and classifiers are real, as in the other API tests.
@@ -25,23 +24,15 @@ from trapdata.api.api import (
     PipelineRequest,
     PipelineResponse,
     app,
-    classifier_pipelines,
     make_pipeline_config_response,
 )
 from trapdata.api.models.feature_extraction import APIBioCLIP25FeatureExtractor
-from trapdata.api.schemas import (
-    AlgorithmReference,
-    BoundingBox,
-    DetectionRequest,
-    PipelineConfigRequest,
-    SourceImageRequest,
-)
+from trapdata.api.schemas import PipelineConfigRequest, SourceImageRequest
 from trapdata.api.tests.image_server import StaticFileTestServer
 from trapdata.ml.models.bioclip import BioCLIPFeatureExtractor
 from trapdata.tests import TEST_IMAGES_BASE_PATH
 
 EXTRACTOR_KEY = "bioclip_2_5_embeddings"
-FEATURE_PIPELINE = "bioclip_2_5_features"
 DIM = APIBioCLIP25FeatureExtractor.embedding_dim
 # The binary filter rejects some of the detections in this frame.
 IMAGE = "panama/01-20231110214539-snapshot.jpg"
@@ -183,86 +174,6 @@ class TestEmbeddingExtractorInAClassifierPipeline(_APITestCase):
         self.assertIn("not offered", response.text)
 
 
-class TestFeatureOnlyPipeline(_APITestCase):
-    BOXES = [
-        BoundingBox(x1=10, y1=20, x2=110, y2=140),
-        BoundingBox(x1=300, y1=200, x2=380, y2=260),
-    ]
-    DETECTOR = AlgorithmReference(name="Some earlier detector", key="earlier_detector")
-
-    def _request(self, detections, source_images=None) -> PipelineRequest:
-        return PipelineRequest(
-            pipeline=PipelineChoice[FEATURE_PIPELINE],
-            source_images=source_images or [self.image()],
-            detections=detections,
-        )
-
-    def _detection(self, bbox, image_id="0") -> DetectionRequest:
-        return DetectionRequest(
-            source_image=self.image(image_id), bbox=bbox, algorithm=self.DETECTOR
-        )
-
-    def test_embeds_the_given_boxes_without_detecting_or_classifying(self):
-        detections = [self._detection(bbox) for bbox in self.BOXES]
-        detections.append(
-            DetectionRequest(source_image=self.image(), algorithm=self.DETECTOR)
-        )
-        with patch.object(
-            api.APIMothDetector, "run", side_effect=AssertionError("detector ran")
-        ):
-            response = self.post(self._request(detections))
-
-        self.assertEqual(response.status_code, 200, response.text)
-        result = PipelineResponse(**response.json())
-        # The box-less detection cannot be embedded and is left out.
-        self.assertEqual([d.bbox for d in result.detections], self.BOXES)
-        for detection in result.detections:
-            self.assertEqual(detection.algorithm, self.DETECTOR)
-            self.assertEqual(detection.classifications, [])
-            self.assertEqual(len(detection.embeddings), 1)
-            self.assertEqual(detection.embeddings[0].algorithm.key, EXTRACTOR_KEY)
-            self.assertEqual(len(detection.embeddings[0].features), DIM)
-        first, second = (d.embeddings[0].features for d in result.detections)
-        self.assertNotEqual(first, second)
-
-    def test_skips_boxes_with_no_area(self):
-        degenerate = [
-            BoundingBox(x1=50, y1=20, x2=50, y2=140),
-            BoundingBox(x1=10, y1=140, x2=110, y2=20),
-        ]
-        detections = [self._detection(b) for b in degenerate + self.BOXES[:1]]
-        response = self.post(self._request(detections))
-
-        self.assertEqual(response.status_code, 200, response.text)
-        result = PipelineResponse(**response.json())
-        self.assertEqual([d.bbox for d in result.detections], self.BOXES[:1])
-
-    def test_adds_the_image_of_a_detection_missing_from_source_images(self):
-        request = self._request(
-            [self._detection(self.BOXES[0], image_id="other")],
-            source_images=[self.image("0")],
-        )
-        response = self.post(request)
-
-        self.assertEqual(response.status_code, 200, response.text)
-        result = PipelineResponse(**response.json())
-        self.assertEqual({i.id for i in result.source_images}, {"0", "other"})
-        self.assertEqual(result.detections[0].source_image_id, "other")
-        self.assertEqual(len(result.detections[0].embeddings), 1)
-
-    def test_without_detections_it_detects_first_and_still_does_not_classify(self):
-        response = self.post(self._request(detections=None))
-
-        self.assertEqual(response.status_code, 200, response.text)
-        result = PipelineResponse(**response.json())
-        self.assertGreater(len(result.detections), 0)
-        detector_key = api.APIMothDetector.get_key()
-        for detection in result.detections:
-            self.assertEqual(detection.algorithm.key, detector_key)
-            self.assertEqual(detection.classifications, [])
-            self.assertEqual(len(detection.embeddings), 1)
-
-
 def test_setting_advertises_the_extractor_in_classifier_pipelines(monkeypatch):
     Classifier = api.select_pipelines(["moth_binary"])["moth_binary"]
 
@@ -279,25 +190,10 @@ def test_setting_advertises_the_extractor_in_classifier_pipelines(monkeypatch):
     assert extractor[0].embedding_dimensions == DIM
 
 
-def test_feature_pipeline_lists_the_detector_and_extractor_only():
-    config = make_pipeline_config_response(
-        api.FEATURE_PIPELINE_CHOICES[FEATURE_PIPELINE], FEATURE_PIPELINE
-    )
-    assert [a.task_type for a in config.algorithms] == ["localization", "embedding"]
-    assert config.algorithms[1].key == EXTRACTOR_KEY
-
-
 def test_invalid_setting_is_rejected(monkeypatch):
     monkeypatch.setattr(api.settings, "embedding_extractor", "not_an_extractor")
     with pytest.raises(ValueError, match=EXTRACTOR_KEY):
         api.resolve_embedding_extractor()
-
-
-def test_worker_skips_only_feature_only_pipelines():
-    # A pipeline missing from CLASSIFIER_CHOICES, such as one with another
-    # detector, must still reach the worker.
-    slugs = ["moth_binary", FEATURE_PIPELINE, "another_detector_pipeline"]
-    assert classifier_pipelines(slugs) == ["moth_binary", "another_detector_pipeline"]
 
 
 def test_backbone_is_loaded_once_per_device(monkeypatch):

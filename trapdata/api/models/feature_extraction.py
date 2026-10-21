@@ -79,14 +79,10 @@ class APIFeatureExtractor(APIInferenceBaseClass):
         self.results = self.detections
 
     def embed(
-        self,
-        detections: typing.Iterable[DetectionResponse],
-        source_images: typing.Iterable[SourceImage] | None = None,
+        self, detections: typing.Iterable[DetectionResponse]
     ) -> list[DetectionResponse]:
         """Attach an embedding to each of these detections, in place, and return them."""
         self.detections = list(detections)
-        if source_images is not None:
-            self.source_images = list(source_images)
         self.results = []
         if not self.detections:
             return self.detections
