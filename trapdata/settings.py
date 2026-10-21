@@ -80,9 +80,10 @@ class Settings(BaseSettings):
     # here, not per request, so that /info and every response agree. See
     # trapdata/api/api.py:resolve_embedding_extractor.
     include_features: bool = False
-    # Key of a feature extractor that embeds every detection in every pipeline, such
-    # as bioclip_2_5_embeddings. Empty means none.
-    embedding_extractor: str = ""
+    # Key of the feature extractor the API runs on every detection in every pipeline,
+    # or "none". It is separate from feature_extractor above, which picks the desktop
+    # app's tracking model. The Antenna worker runs no extractor.
+    embedding_extractor: str = "bioclip_2_5_embeddings"
 
     # Pipelines to offer, as a comma-separated list of slugs from CLASSIFIER_CHOICES in
     # trapdata/api/api.py. The API server, the Antenna worker and pipeline registration
@@ -247,9 +248,9 @@ class Settings(BaseSettings):
             "embedding_extractor": {
                 "title": "Embedding extractor",
                 "description": (
-                    "Key of a feature extractor, such as bioclip_2_5_embeddings, that "
-                    "attaches an embedding to every detection in every pipeline. "
-                    "Leave empty for none."
+                    "Key of the feature extractor the API runs on every detection in "
+                    "every pipeline, bioclip_2_5_embeddings by default, or none. "
+                    "The Antenna worker runs no extractor."
                 ),
                 "kivy_type": "string",
                 "kivy_section": "antenna",

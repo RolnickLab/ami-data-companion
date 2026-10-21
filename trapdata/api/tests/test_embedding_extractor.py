@@ -30,6 +30,7 @@ from trapdata.api.models.feature_extraction import APIBioCLIP25FeatureExtractor
 from trapdata.api.schemas import SourceImageRequest
 from trapdata.api.tests.image_server import StaticFileTestServer
 from trapdata.ml.models.bioclip import BioCLIPFeatureExtractor
+from trapdata.settings import Settings
 from trapdata.tests import TEST_IMAGES_BASE_PATH
 
 EXTRACTOR_KEY = "bioclip_2_5_embeddings"
@@ -99,7 +100,7 @@ class TestEmbeddingExtractorInAClassifierPipeline(_APITestCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        with patch.object(api.settings, "embedding_extractor", ""):
+        with patch.object(api.settings, "embedding_extractor", "none"):
             cls.off = cls._run()
         with patch.object(api.settings, "embedding_extractor", EXTRACTOR_KEY):
             cls.on = cls._run()
@@ -165,8 +166,14 @@ def test_the_extractor_is_advertised_only_by_a_path_that_runs_it():
 def test_the_setting_picks_the_extractor(monkeypatch):
     monkeypatch.setattr(api.settings, "embedding_extractor", EXTRACTOR_KEY)
     assert api.resolve_embedding_extractor() is APIBioCLIP25FeatureExtractor
-    monkeypatch.setattr(api.settings, "embedding_extractor", "")
-    assert api.resolve_embedding_extractor() is None
+    for off in ("none", "None", ""):
+        monkeypatch.setattr(api.settings, "embedding_extractor", off)
+        assert api.resolve_embedding_extractor() is None
+
+
+def test_the_api_runs_bioclip_by_default():
+    """The declared default, which conftest.py overrides for the test session."""
+    assert Settings.model_fields["embedding_extractor"].default == EXTRACTOR_KEY
 
 
 def test_invalid_setting_is_rejected(monkeypatch):

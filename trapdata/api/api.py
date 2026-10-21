@@ -76,6 +76,7 @@ CLASSIFIER_CHOICES = {
 EMBEDDING_EXTRACTOR_CHOICES: dict[str, type[APIFeatureExtractor]] = {
     APIBioCLIP25FeatureExtractor.get_key(): APIBioCLIP25FeatureExtractor,
 }
+NO_EMBEDDING_EXTRACTOR = "none"
 
 
 def parse_pipeline_setting(value: str) -> list[str]:
@@ -114,18 +115,18 @@ def select_pipelines(
 def resolve_embedding_extractor() -> type[APIFeatureExtractor] | None:
     """
     Return the feature extractor that the AMI_EMBEDDING_EXTRACTOR setting names, or
-    None when it names none. An unknown key raises ValueError.
+    None when it is "none" (or empty). An unknown key raises ValueError.
 
     It is a deployment setting, not a request option, so /info and every response
     describe the same algorithms. Antenna sends no request config in async mode.
     """
     key = settings.embedding_extractor.strip()
-    if not key:
+    if key.lower() in ("", NO_EMBEDDING_EXTRACTOR):
         return None
     if key not in EMBEDDING_EXTRACTOR_CHOICES:
         raise ValueError(
             f"Unknown embedding extractor: {key}. "
-            f"Must be one of: {', '.join(EMBEDDING_EXTRACTOR_CHOICES)}"
+            f"Must be one of: {', '.join([*EMBEDDING_EXTRACTOR_CHOICES, NO_EMBEDDING_EXTRACTOR])}"
         )
     return EMBEDDING_EXTRACTOR_CHOICES[key]
 
