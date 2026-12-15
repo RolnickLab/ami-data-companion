@@ -18,6 +18,7 @@ from ..common.logs import logger  # noqa: F401
 from ..ml.models.localization import ObjectDetector
 from ..ml.utils import resolve_model_url
 from . import settings
+from .models.base import APIInferenceBaseClass
 from .models.classification import (
     APIMothClassifier,
     InsectOrderClassifier,
@@ -58,88 +59,104 @@ app = fastapi.FastAPI(lifespan=lifespan)
 app.add_middleware(GZipMiddleware)
 
 
-def _is_model_class(obj: object, task_type: str) -> bool:
-    """True when ``obj`` is a model class whose ``task_type`` matches, e.g.
-    "localization" for a detector or "classification" for a classifier. Used to
-    validate that each pipeline stage is filled with a model of the right role.
+def _require_detector_class(obj: object, where: str) -> None:
+    """Raise TypeError unless ``obj`` is an API detector class.
+
+    There is no single base class for API detectors, so a detector must subclass
+    both APIInferenceBaseClass (the API request plumbing) and ObjectDetector (the
+    batch inference interface), and set ``task_type = "localization"``.
+    APIMothDetector is the example to follow.
     """
-    return isinstance(obj, type) and getattr(obj, "task_type", None) == task_type
+    if not (
+        isinstance(obj, type)
+        and issubclass(obj, APIInferenceBaseClass)
+        and issubclass(obj, ObjectDetector)
+        and getattr(obj, "task_type", None) == "localization"
+    ):
+        raise TypeError(
+            f"{where} must be a detector class that subclasses "
+            "APIInferenceBaseClass and ObjectDetector and sets "
+            f'task_type = "localization", like APIMothDetector; got {obj!r}'
+        )
+
+
+def _require_classifier_class(obj: object, where: str) -> None:
+    """Raise TypeError unless ``obj`` is a subclass of APIMothClassifier, the base
+    class of every API classifier."""
+    if not (isinstance(obj, type) and issubclass(obj, APIMothClassifier)):
+        raise TypeError(
+            f"{where} must be a classifier class that subclasses "
+            f"APIMothClassifier; got {obj!r}"
+        )
 
 
 @dataclasses.dataclass(frozen=True)
 class IntermediateStage:
-    """An intermediate classifier that gates detections between the detector and
-    the terminal classifier.
+    """A classifier that gates detections between the detector and the terminal
+    classifier.
 
-    Only detections whose top predicted label (from this classifier) is in
-    ``pass_labels`` are forwarded to the next stage. Non-passing detections are
-    returned to the caller tagged with this classifier's prediction. When
-    ``pass_labels`` is ``None`` every detection passes and the stage only tags.
-    A gate's label is always non-terminal, including on the detections it
-    rejects, which is how the binary moth filter reports non-moth detections.
+    Detections whose top label from this classifier is in ``pass_labels`` go on
+    to the next stage. The rest are returned with this classifier's label marked
+    non-terminal, which is how the binary moth filter reports non-moth
+    detections.
     """
 
     classifier: type[APIMothClassifier]
-    pass_labels: tuple[str, ...] | None = None
+    pass_labels: tuple[str, ...]
 
     def __post_init__(self) -> None:
-        # Validate the slot's role on construction rather than trusting callers:
-        # a gate must be a classification model, and pass_labels must be a tuple
-        # (or None to mean "tag every detection and let all of them pass").
-        if not _is_model_class(self.classifier, "classification"):
+        _require_classifier_class(self.classifier, "IntermediateStage.classifier")
+        if (
+            not isinstance(self.pass_labels, tuple)
+            or not self.pass_labels
+            or not all(isinstance(label, str) for label in self.pass_labels)
+        ):
             raise TypeError(
-                "IntermediateStage.classifier must be a classification model "
-                f"class, got {self.classifier!r}"
-            )
-        if self.pass_labels is not None and not isinstance(self.pass_labels, tuple):
-            raise TypeError(
-                "IntermediateStage.pass_labels must be a tuple of labels or None, "
-                f"got {self.pass_labels!r}"
+                "IntermediateStage.pass_labels must be a non-empty tuple of label "
+                f"strings, got {self.pass_labels!r}"
             )
 
 
 @dataclasses.dataclass(frozen=True)
 class PipelineDefinition:
-    """Ordered stage definition for a pipeline: one detector, zero or more
-    intermediate gate classifiers, then one terminal classifier. This is the
-    single source of truth for how a pipeline slug is processed and advertised.
+    """The stages of one pipeline: a detector, zero or more intermediate gate
+    classifiers, then a terminal classifier. It decides both how a pipeline
+    slug is processed and how it is advertised in /info.
 
-    The fields are named by the role each stage plays (detector / intermediate
-    gate / terminal), and the shape is validated on construction: exactly one
-    localization model in ``detector``, exactly one classification model in
-    ``terminal``, and every ``intermediates`` entry an ``IntermediateStage``.
-    Because the detector and terminal are distinct single fields, "one detector
-    first, one terminal last" is enforced structurally, never by list position.
+    The shape is validated on construction, so a wrong registry entry fails at
+    import time rather than on the first request. Each classifier class may
+    appear only once in a pipeline, because the worker keeps one loaded model
+    per classifier class.
 
     ``name`` and ``description`` are what the platform shows an operator choosing
-    a pipeline. Set them whenever two pipelines share a terminal classifier: the
-    advertised name falls back to the terminal classifier's, so without them two
-    such pipelines are indistinguishable in the picker.
+    a pipeline. When unset, the terminal classifier's are used, so set them
+    whenever two pipelines share a terminal classifier.
     """
 
-    detector: type[ObjectDetector]
+    # Typed as the API base class because there is no narrower shared base for
+    # API detectors; __post_init__ checks the full requirement.
+    detector: type[APIInferenceBaseClass]
     terminal: type[APIMothClassifier]
     intermediates: tuple[IntermediateStage, ...] = ()
     name: str | None = None
     description: str | None = None
 
     def __post_init__(self) -> None:
-        if not _is_model_class(self.detector, "localization"):
-            raise TypeError(
-                "PipelineDefinition.detector must be a localization model class, "
-                f"got {self.detector!r}"
-            )
-        if not _is_model_class(self.terminal, "classification"):
-            raise TypeError(
-                "PipelineDefinition.terminal must be a classification model class, "
-                f"got {self.terminal!r}"
-            )
+        _require_detector_class(self.detector, "PipelineDefinition.detector")
+        _require_classifier_class(self.terminal, "PipelineDefinition.terminal")
         if not isinstance(self.intermediates, tuple) or not all(
             isinstance(stage, IntermediateStage) for stage in self.intermediates
         ):
             raise TypeError(
                 "PipelineDefinition.intermediates must be a tuple of "
                 f"IntermediateStage, got {self.intermediates!r}"
+            )
+        classifiers = [stage.classifier for stage in self.intermediates]
+        classifiers.append(self.terminal)
+        if len(set(classifiers)) != len(classifiers):
+            raise ValueError(
+                "A classifier class may appear only once in a pipeline, got "
+                f"{[c.__name__ for c in classifiers]}"
             )
 
 
@@ -308,8 +325,7 @@ def make_pipeline_config_response(
     classifier.
 
     The advertised name and description come from the pipeline when it sets them
-    and from the terminal classifier otherwise, so that pipelines sharing a
-    terminal classifier can still be told apart in the platform's picker.
+    and from the terminal classifier otherwise.
     """
     algorithms = []
 
@@ -340,18 +356,12 @@ def make_pipeline_config_response(
 
 # How one classifier stage (an intermediate gate or the terminal classifier) is
 # executed on the detections it is handed. Given the stage's class, its
-# detections, and whether it is the terminal stage, the runner returns the stage
-# instance with its predictions attached to those detections and its ``results``
-# set to the detections the engine passes on or returns.
-#
-# Parameterizing this is what lets the FastAPI /process path and the in-process
-# worker (antenna/worker.py) share the stage-orchestration engine below while
-# each supplies its own inference mechanism, so the two paths cannot drift.
-# /process constructs a fresh model and reads crops from image URLs; the worker
-# reuses a preloaded model and slices crops from image tensors already in memory.
-#
-# The last argument holds the per-request options for the stage, built by
-# stage_options. The runner applies them to the model it runs.
+# detections, whether it is the terminal stage, and its per-request options
+# (from stage_options), the runner returns the stage instance with its
+# predictions attached to those detections and its ``results`` set to the
+# detections the engine passes on or returns. /process constructs a fresh model
+# and reads crops from image URLs; the worker reuses a preloaded model and
+# slices crops from image tensors already in memory.
 StageRunner = Callable[
     [type[APIMothClassifier], list[DetectionResponse], bool, dict[str, typing.Any]],
     APIMothClassifier,
@@ -363,9 +373,9 @@ def stage_options(
 ) -> dict[str, typing.Any]:
     """Return the per-request options for one classifier stage.
 
-    This is the only place that maps a request's config onto the stages, so the
-    /process path and the worker cannot pass different options to the same
-    stage. ``example_config_param`` goes to the terminal classifier only.
+    This is the only place that maps a request's config onto the stages, so both
+    stage runners give a stage the same options. ``example_config_param`` goes
+    to the terminal classifier only.
     """
     if terminal:
         return {"example_config_param": config.example_config_param}
@@ -405,30 +415,29 @@ def run_classification_stages(
     pipeline: PipelineDefinition,
     detector_results: list[DetectionResponse],
     config: PipelineConfigRequest,
-    algorithms_used: dict[str, AlgorithmConfigResponse],
     run_stage: StageRunner,
+    algorithms_used: dict[str, AlgorithmConfigResponse] | None = None,
 ) -> list[DetectionResponse]:
-    """Run each intermediate gate, then the terminal classifier, and return every
-    detection exactly once.
+    """Run each intermediate gate, then the terminal classifier, and return the
+    detections to report.
 
-    This is the shared classification engine for both the FastAPI /process path
-    and the in-process worker. Only *how* one stage runs its inference differs
-    between them, so that step is delegated to ``run_stage``; the stage order,
-    the pass/fail gate split, algorithm tracking, and the final assembly all live
-    here, once, so the two paths cannot drift. Each stage receives its
-    per-request options from ``stage_options``.
+    This is the classification engine for both the /process path and the
+    worker, so the two paths cannot drift. Only how one stage runs its inference
+    differs between them, and ``run_stage`` supplies that. Each stage receives
+    its per-request options from ``stage_options``.
 
-    A detection that fails a gate is returned tagged with that gate's prediction
-    (marked non-terminal); a detection that passes every gate is returned tagged
-    additionally with the terminal classifier's prediction (marked terminal), so
-    the platform never shows a gate label as a passing detection's best result.
+    Stages annotate the detections they are handed in place, and the gate split
+    routes each detection by its own top label from that gate:
 
-    The assembly is keyed on detection IDENTITY, never on list position: every
-    stage annotates the ``DetectionResponse`` objects it is handed in place, and
-    the passing/non-passing split routes each object by its own top gate label.
-    A detection a gate drops therefore keeps its own label instead of shifting
-    the labels of the detections that follow it. ``algorithms_used`` is
-    populated in place.
+    * a detection in the gate's ``pass_labels`` goes on to the next stage;
+    * any other labelled detection is returned with the gate's label, marked
+      non-terminal;
+    * a detection the gate did not label (its crop could not be read) is left
+      out, with a warning.
+
+    The terminal stage's ``results`` are returned as they are. When
+    ``algorithms_used`` is given, it is filled in place with each stage's
+    algorithm description.
     """
     num_pre_filter = len(detector_results)
     detections_to_return: list[DetectionResponse] = []
@@ -442,23 +451,25 @@ def run_classification_stages(
             False,
             stage_options(config, terminal=False),
         )
-        algorithms_used[gate.get_key()] = make_algorithm_response(gate)
+        if algorithms_used is not None:
+            algorithms_used[gate.get_key()] = make_algorithm_response(gate)
 
-        if stage.pass_labels is None:
-            # Tag-only stage: annotate the detections but let all of them pass.
-            detections_for_next_stage = gate.results
-            continue
-
-        # Keep detections whose top predicted label (from this gate) is one of
-        # the pass labels; return the rest tagged with this gate's prediction.
         passing: list[DetectionResponse] = []
         non_passing: list[DetectionResponse] = []
+        num_unlabelled = 0
         for detection in gate.results:
             top_label = top_label_for_algorithm(detection, gate.get_key())
-            if top_label in stage.pass_labels:
+            if top_label is None:
+                num_unlabelled += 1
+            elif top_label in stage.pass_labels:
                 passing.append(detection)
             else:
                 non_passing.append(detection)
+        if num_unlabelled:
+            logger.warning(
+                f"{gate.name}: left out {num_unlabelled} detections that it did "
+                "not classify"
+            )
         logger.info(
             f"{gate.name}: {len(passing)} of {len(gate.results)} detections "
             f"passed the {stage.pass_labels} gate"
@@ -477,9 +488,9 @@ def run_classification_stages(
         True,
         stage_options(config, terminal=True),
     )
-    algorithms_used[classifier.get_key()] = make_algorithm_response(classifier)
+    if algorithms_used is not None:
+        algorithms_used[classifier.get_key()] = make_algorithm_response(classifier)
 
-    # Return all detections, including those a gate filtered out upstream.
     detections_to_return += classifier.results
     return detections_to_return
 
@@ -491,9 +502,8 @@ def run_detector(
 ) -> list[DetectionResponse]:
     """Run the pipeline's detector on the source images and return its detections.
 
-    This is the /process path's only detector call. It is kept apart from the
-    classification stages so that a request which already carries detections can
-    skip it. ``algorithms_used`` is populated in place.
+    This is the only detector call on the /process path. ``algorithms_used`` is
+    filled in place.
     """
     detector = pipeline.detector(
         source_images=source_images,

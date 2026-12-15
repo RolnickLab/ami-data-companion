@@ -18,11 +18,12 @@ from trapdata.antenna.schemas import AntennaTaskResult, AntennaTaskResultError
 from trapdata.api.api import (
     PIPELINE_CHOICES,
     PipelineDefinition,
+    StageRunner,
     run_classification_stages,
 )
+from trapdata.api.models.base import APIInferenceBaseClass
 from trapdata.api.models.classification import APIMothClassifier
 from trapdata.api.schemas import (
-    AlgorithmConfigResponse,
     DetectionResponse,
     PipelineConfigRequest,
     PipelineResultsResponse,
@@ -30,7 +31,6 @@ from trapdata.api.schemas import (
 )
 from trapdata.common.logs import logger
 from trapdata.common.utils import log_time
-from trapdata.ml.models.localization import ObjectDetector
 from trapdata.settings import Settings, read_settings
 
 MAX_PENDING_POSTS = 5  # Maximum number of concurrent result posts before blocking
@@ -144,8 +144,8 @@ def _build_stage_models(
     each batch. Intermediate gates are built non-terminal and the terminal
     classifier terminal, matching the labels the /process path assigns.
 
-    Keyed by classifier class. The registry never uses one classifier as both a
-    gate and the terminal, so there is no key collision.
+    Keyed by classifier class, which PipelineDefinition keeps unique within a
+    pipeline.
     """
     stage_models: dict[type[APIMothClassifier], APIMothClassifier] = {}
     for stage in pipeline_def.intermediates:
@@ -165,16 +165,14 @@ def _classify_detections_from_tensors(
 ) -> APIMothClassifier:
     """Run one classifier stage over crops taken from the already-loaded image
     tensors, annotating each detection in place, and return the stage with its
-    ``results`` set to every detection it was handed.
+    ``results`` set to the detections it classified.
 
-    This is the worker-side counterpart to ``APIMothClassifier.run()``: rather
-    than re-reading images by URL it slices each crop from the in-memory tensors
-    the dataloader already produced, so the worker does not download each image
-    a second time. One function runs every gate and the terminal classifier.
+    This is the worker's counterpart to ``APIMothClassifier.run()``. It slices
+    each crop from the in-memory tensors the dataloader already produced, so the
+    worker does not download each image a second time.
 
     A detection whose bbox has zero width or height in pixels cannot be cropped.
-    It is logged and left out of ``results``, so the stage engine does not return
-    it: a detection without a classification would reach the platform as a bare
+    It is logged and left out of ``results``, so it is not returned as a bare
     box.
     """
     stage.reset(detections)
@@ -214,17 +212,40 @@ def _classify_detections_from_tensors(
     return stage
 
 
+def _make_tensor_stage_runner(
+    stage_models: dict[type[APIMothClassifier], APIMothClassifier],
+    image_tensors: dict[str, torch.Tensor],
+) -> StageRunner:
+    """The worker's stage runner: reuse the preloaded model for each stage and
+    classify crops sliced from the batch's image tensors.
+    """
+
+    def run_stage(
+        classifier_class: type[APIMothClassifier],
+        detections: list[DetectionResponse],
+        terminal: bool,
+        options: dict[str, typing.Any],
+    ) -> APIMothClassifier:
+        stage = stage_models[classifier_class]
+        stage.terminal = terminal
+        # A model constructor stores keyword options as attributes, so the
+        # preloaded model receives them the same way.
+        for name, value in options.items():
+            setattr(stage, name, value)
+        return _classify_detections_from_tensors(stage, detections, image_tensors)
+
+    return run_stage
+
+
 def _detect_from_tensors(
-    detector: ObjectDetector,
+    detector: APIInferenceBaseClass,
     images: list[torch.Tensor],
     image_ids: list[str],
 ) -> tuple[int, list[DetectionResponse]]:
     """Run the pipeline's detector over one batch of in-memory images.
 
-    This is the worker's only detector call. It is kept apart from the
-    classification stages so that a request which already carries detections can
-    skip it. Returns the number of images the detector processed and the
-    detections it found.
+    This is the only detector call on the worker path. Returns the number of
+    images the detector processed and the detections it found.
     """
     # output is dict of "boxes", "labels", "scores"
     batch_output = []
@@ -246,20 +267,16 @@ def _detect_from_tensors(
 def _process_batch(
     batch: dict,
     batch_num: int,
-    detector: ObjectDetector,
+    detector: APIInferenceBaseClass,
     stage_models: dict[type[APIMothClassifier], APIMothClassifier],
     pipeline_def: PipelineDefinition,
     pipeline: str,
 ) -> tuple[int, int, list[AntennaTaskResult], float, float]:
     """Process a single batch of images through the pipeline's stages.
 
-    The inference core is stage-driven: the detector comes from
-    ``pipeline_def.detector`` and the intermediate gate(s) and terminal
-    classifier run through
-    the SAME ``run_classification_stages`` engine as the FastAPI /process path,
-    so the two code paths cannot drift. Only the inference mechanism is worker-
-    specific: crops are sliced from the already-loaded image tensors instead of
-    re-read from URLs.
+    The detector comes from ``pipeline_def.detector``, and the gates and the
+    terminal classifier run through ``run_classification_stages``, the same
+    engine the /process path uses.
 
     All large intermediates (image_tensors, crops, batched_crops, image_detections)
     are local to this function and freed by Python's reference counting when it
@@ -307,49 +324,22 @@ def _process_batch(
 
         image_tensors = dict(zip(image_ids, images, strict=True))
 
-        # --- Classification stages ---
-        # Run the pipeline's intermediate gate(s) and terminal classifier through
-        # the SAME engine as the /process path, so the two cannot drift. Each
-        # stage classifies crops sliced from the already-loaded image tensors
-        # (run_stage below) rather than re-reading images by URL.
-        algorithms_used: dict[str, AlgorithmConfigResponse] = {}
-
-        def run_stage(
-            classifier_class: type[APIMothClassifier],
-            detections: list[DetectionResponse],
-            terminal: bool,
-            options: dict[str, typing.Any],
-        ) -> APIMothClassifier:
-            stage = stage_models[classifier_class]
-            stage.terminal = terminal
-            # The preloaded model receives the per-request options as attributes,
-            # which is what the model constructor does with the same keywords.
-            for name, value in options.items():
-                setattr(stage, name, value)
-            return _classify_detections_from_tensors(stage, detections, image_tensors)
-
         classify_start = datetime.datetime.now()
         detections_to_return = run_classification_stages(
             pipeline=pipeline_def,
             detector_results=detector_results,
             config=PipelineConfigRequest(),
-            algorithms_used=algorithms_used,
-            run_stage=run_stage,
+            run_stage=_make_tensor_stage_runner(stage_models, image_tensors),
         )
         classify_time = (datetime.datetime.now() - classify_start).total_seconds()
 
-        # Group every returned detection (gate-dropped and tagged, plus terminal-
-        # classified) by image for posting. Algorithm provenance travels on each
-        # detection's own classifications, so no separate tracking is needed.
+        # Group the returned detections by image for posting.
         image_detections: dict[str, list[DetectionResponse]] = {
             img_id: [] for img_id in image_ids
         }
         for detection in detections_to_return:
             image_detections[detection.source_image_id].append(detection)
         n_detections = len(detections_to_return)
-        logger.debug(
-            f"Batch {batch_num + 1} stages used: {list(algorithms_used.keys())}"
-        )
 
         # Calculate batch processing time
         batch_end_time = datetime.datetime.now()
@@ -435,7 +425,7 @@ def _process_job(
         job_id=job_id,
         settings=settings,
     )
-    detector: ObjectDetector | None = None
+    detector: APIInferenceBaseClass | None = None
     stage_models: dict[type[APIMothClassifier], APIMothClassifier] = {}
 
     # Every stage (detector, gate(s), terminal) comes from the pipeline's
