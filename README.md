@@ -255,10 +255,10 @@ To add a pipeline from existing algorithms, add an entry to `PIPELINE_CHOICES`. 
 PIPELINE_CHOICES = {
     # ...
     "my_global_moths": PipelineDefinition(
-        (
-            PipelineStage(APIMothDetector),
-            PipelineStage(MothClassifierBinary, pass_labels=("moth",)),
-            PipelineStage(MothClassifierGlobal, terminal=True),
+        stages=(
+            PipelineStage(algorithm=APIMothDetector),
+            PipelineStage(algorithm=MothClassifierBinary, pass_labels=("moth",)),
+            PipelineStage(algorithm=MothClassifierGlobal, terminal=True),
         ),
         name="Global moths (my deployment)",
     ),

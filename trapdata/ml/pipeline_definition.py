@@ -101,18 +101,18 @@ class PipelineDefinition:
         if not detector_stage.is_detector:
             raise TypeError(
                 "The first pipeline stage must be the detector, "
-                "PipelineStage(<an ObjectDetector subclass>); "
+                "PipelineStage(algorithm=<an ObjectDetector subclass>); "
                 f"got {detector_stage.algorithm!r}"
             )
         if detector_stage.pass_labels is not None or detector_stage.terminal:
             raise ValueError(
                 "The detector pipeline stage takes no pass_labels and is not "
-                "terminal; write PipelineStage(<detector class>)"
+                "terminal; write PipelineStage(algorithm=<detector class>)"
             )
         if not stages_after_detector or not stages_after_detector[-1].terminal:
             raise ValueError(
                 "The last pipeline stage must be a classifier with terminal=True, "
-                "such as PipelineStage(<classifier class>, terminal=True)"
+                "such as PipelineStage(algorithm=<classifier class>, terminal=True)"
             )
         # Positions count the detector as pipeline stage 1, as a reader of the
         # stages tuple counts them.

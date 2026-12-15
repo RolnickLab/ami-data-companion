@@ -39,12 +39,12 @@ from .schemas import (
 # ---------------------------------------------------------------------------
 
 
-MOTH_DETECTOR = PipelineStage(APIMothDetector)
+MOTH_DETECTOR = PipelineStage(algorithm=APIMothDetector)
 
 # The binary moth/non-moth filter used by every species pipeline: only "moth"
 # detections go on; the rest are returned with the non-moth label.
 MOTH_FILTER = PipelineStage(
-    MothClassifierBinary,
+    algorithm=MothClassifierBinary,
     pass_labels=(MothClassifierBinary.positive_binary_label,),
 )
 
@@ -52,7 +52,11 @@ MOTH_FILTER = PipelineStage(
 def _species_pipeline(classifier_class: type[APIMothClassifier]) -> PipelineDefinition:
     """A pipeline that detects, keeps the moths, then classifies them."""
     return PipelineDefinition(
-        (MOTH_DETECTOR, MOTH_FILTER, PipelineStage(classifier_class, terminal=True))
+        stages=(
+            MOTH_DETECTOR,
+            MOTH_FILTER,
+            PipelineStage(algorithm=classifier_class, terminal=True),
+        )
     )
 
 
@@ -68,10 +72,16 @@ PIPELINE_CHOICES: dict[str, PipelineDefinition] = {
     ),
     "global_moths_2024": _species_pipeline(MothClassifierGlobal),
     "moth_binary": PipelineDefinition(
-        (MOTH_DETECTOR, PipelineStage(MothClassifierBinary, terminal=True))
+        stages=(
+            MOTH_DETECTOR,
+            PipelineStage(algorithm=MothClassifierBinary, terminal=True),
+        )
     ),
     "insect_orders_2025": PipelineDefinition(
-        (MOTH_DETECTOR, PipelineStage(InsectOrderClassifier, terminal=True))
+        stages=(
+            MOTH_DETECTOR,
+            PipelineStage(algorithm=InsectOrderClassifier, terminal=True),
+        )
     ),
 }
 
