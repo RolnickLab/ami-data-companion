@@ -19,12 +19,12 @@ class APIObjectDetector(APIInferenceBaseClass):
     collect the detections as ``DetectionResponse`` objects in ``results``.
 
     A subclass lists this class first and an ML-layer detector second, and
-    implements ``save_results`` for that detector's output format. This class
-    does not subclass ObjectDetector itself, because the desktop app offers every
-    direct subclass of ObjectDetector as a detector choice.
+    implements ``save_results`` for that detector's output format.
     """
 
     task_type = "localization"
+    # API wrappers read images by URL, so the desktop app does not offer them.
+    api_only = True
 
     def __init__(self, source_images: typing.Iterable[SourceImage], *args, **kwargs):
         self.source_images = source_images

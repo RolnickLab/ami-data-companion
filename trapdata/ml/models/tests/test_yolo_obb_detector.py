@@ -150,14 +150,34 @@ def test_every_yolo_detector_pins_a_checksum_for_its_weights():
         assert len(detector.weights_sha256) == 64, detector
 
 
-def test_yolo_detectors_are_not_offered_in_the_desktop_app():
+def test_desktop_app_offers_only_its_fasterrcnn_detectors(monkeypatch):
     """The desktop app reads images through a database queue that collates
-    tensors, which the YOLO detectors do not accept, so they are API-only."""
-    from trapdata.ml.models import ObjectDetectorChoice, object_detectors
+    tensors, which the YOLO detectors do not accept, so they are API-only.
 
-    offered = list(object_detectors.values())
-    assert offered, "the desktop app must still offer its own detectors"
-    assert not any(issubclass(model, YoloOBBObjectDetector) for model in offered)
-    assert AnyBugObjectDetector_YOLO26s_Mixed_v2.get_key() not in {
-        choice.name for choice in ObjectDetectorChoice
-    }
+    The choices include every descendant of ObjectDetector, so the AnyBug
+    detector, two levels down, would be offered if it were not marked api_only.
+    """
+    from trapdata.ml.models import (
+        ObjectDetectorChoice,
+        desktop_object_detectors,
+        object_detectors,
+    )
+    from trapdata.ml.models.localization import (
+        MothObjectDetector_FasterRCNN_2021,
+        MothObjectDetector_FasterRCNN_2023,
+        MothObjectDetector_FasterRCNN_MobileNet_2023,
+    )
+
+    fasterrcnn = [
+        MothObjectDetector_FasterRCNN_2021,
+        MothObjectDetector_FasterRCNN_2023,
+        MothObjectDetector_FasterRCNN_MobileNet_2023,
+    ]
+    assert desktop_object_detectors() == fasterrcnn
+    assert list(object_detectors.values()) == fasterrcnn
+    assert [choice.name for choice in ObjectDetectorChoice] == [
+        model.get_key() for model in fasterrcnn
+    ]
+
+    monkeypatch.setattr(AnyBugObjectDetector_YOLO26s_Mixed_v2, "api_only", False)
+    assert AnyBugObjectDetector_YOLO26s_Mixed_v2 in desktop_object_detectors()
