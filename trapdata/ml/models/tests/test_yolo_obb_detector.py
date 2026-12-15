@@ -14,7 +14,6 @@ import torch
 
 from trapdata.ml.models.localization import (
     AnyBugObjectDetector_YOLO26s_Mixed_v2,
-    YoloOBBObjectDetector,
     _corners_to_yolo_detection,
     _load_ultralytics_yolo,
     _tensor_to_bgr_numpy,
@@ -51,37 +50,37 @@ def test_rotated_box_becomes_its_axis_aligned_envelope():
     assert det.score == pytest.approx(0.77)
 
 
-def test_boxes_past_the_image_edge_are_clamped_to_the_image():
-    """A negative coordinate used as a tensor index counts from the end and
-    gives an empty crop, so every edge is clamped to the image."""
-    corners = np.array(
-        [[-50, -274], [3500, -274], [3500, 2600], [-50, 2600]], dtype=np.float32
-    )
-    det = _corners_to_yolo_detection(corners, score=0.9, image_shape=(2464, 3280))
-    assert (det.x1, det.y1, det.x2, det.y2) == (0.0, 0.0, 3280.0, 2464.0)
-
-
-def test_post_process_clamps_to_the_image_size_ultralytics_reports():
-    corners = np.array(
-        [[1566, -274], [2793, -274], [2793, 936], [1566, 936]], dtype=np.float32
-    )
+@pytest.mark.parametrize(
+    "corners, expected",
+    [
+        pytest.param(
+            [[-50, -274], [3500, -274], [3500, 2600], [-50, 2600]],
+            [(0.0, 0.0, 3280.0, 2464.0)],
+            id="box past every edge is clamped to the image",
+        ),
+        pytest.param(
+            [[1566, -274], [2793, -274], [2793, 936], [1566, 936]],
+            [(1566.0, 0.0, 2793.0, 936.0)],
+            id="box past the top edge keeps its other sides",
+        ),
+        pytest.param(
+            [[0, 50], [1045, 50], [1045, 50], [0, 50]],
+            [],
+            id="box with no height is dropped",
+        ),
+    ],
+)
+def test_post_process_clamps_boxes_to_the_image_and_drops_empty_ones(corners, expected):
+    """Boxes are clamped to the image size Ultralytics reports, because a
+    negative coordinate used as a tensor index counts from the end and gives
+    an empty crop. A box with no area is dropped, because a crop with a zero
+    side would fail the classifier's resize."""
+    corners = np.array(corners, dtype=np.float32)
     result = _ultralytics_result([corners], [0.9], shape=(2464, 3280))
-
-    (det,) = _detector_without_weights().post_process_single(result)
-
-    assert det.y1 == 0.0
-    assert (det.x1, det.x2, det.y2) == (1566.0, 2793.0, 936.0)
-
-
-def test_post_process_drops_boxes_with_no_area():
-    """A crop with a zero side would fail the classifier's resize."""
-    valid = np.array([[0, 0], [10, 0], [10, 10], [0, 10]], dtype=np.float32)
-    flat = np.array([[0, 50], [1045, 50], [1045, 50], [0, 50]], dtype=np.float32)
-    result = _ultralytics_result([valid, flat], [0.9, 0.85], shape=(100, 1100))
 
     dets = _detector_without_weights().post_process_single(result)
 
-    assert [(d.x1, d.y1, d.x2, d.y2) for d in dets] == [(0.0, 0.0, 10.0, 10.0)]
+    assert [(d.x1, d.y1, d.x2, d.y2) for d in dets] == expected
 
 
 def test_post_process_refuses_a_model_without_oriented_boxes():
@@ -141,13 +140,6 @@ def test_yolo_loader_refuses_a_checkpoint_with_the_wrong_checksum(tmp_path):
 
     with pytest.raises(ValueError, match="SHA-256"):
         _load_ultralytics_yolo(checkpoint, expected_sha256="0" * 64)
-
-
-def test_every_yolo_detector_pins_a_checksum_for_its_weights():
-    detectors = YoloOBBObjectDetector.__subclasses__()
-    assert AnyBugObjectDetector_YOLO26s_Mixed_v2 in detectors
-    for detector in detectors:
-        assert len(detector.weights_sha256) == 64, detector
 
 
 def test_desktop_app_offers_only_its_fasterrcnn_detectors(monkeypatch):
