@@ -7,7 +7,8 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from trapdata.api.api import PIPELINE_CHOICES, APIMothClassifier
+from trapdata.api.models.classification import APIMothClassifier
+from trapdata.api.pipelines import PIPELINE_CHOICES
 from trapdata.api.schemas import SourceImageRequest
 from trapdata.api.tests.image_server import StaticFileTestServer
 

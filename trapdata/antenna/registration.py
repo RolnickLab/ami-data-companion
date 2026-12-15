@@ -7,11 +7,8 @@ from trapdata.antenna.schemas import (
     AsyncPipelineRegistrationRequest,
     AsyncPipelineRegistrationResponse,
 )
-from trapdata.api.api import (
-    initialize_service_info,
-    parse_pipeline_setting,
-    select_pipelines,
-)
+from trapdata.api.api import initialize_service_info
+from trapdata.api.pipelines import parse_pipeline_setting, select_pipelines
 from trapdata.api.utils import get_http_session
 from trapdata.common.logs import logger
 from trapdata.settings import Settings, read_settings

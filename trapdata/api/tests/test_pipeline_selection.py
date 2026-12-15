@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
 import trapdata.api.api as api
+import trapdata.api.pipelines as pipelines
 from trapdata.api.schemas import PipelineConfigResponse
 from trapdata.settings import Settings
 
@@ -27,7 +28,7 @@ def offered(monkeypatch):
     """Set AMI_PIPELINES for the running service, as the environment would."""
 
     def set_pipelines(value: str):
-        monkeypatch.setattr(api.settings, "pipelines", value)
+        monkeypatch.setattr(pipelines.settings, "pipelines", value)
 
     return set_pipelines
 
@@ -41,26 +42,26 @@ def test_setting_is_read_from_the_environment(monkeypatch):
 def test_no_selection_offers_every_pipeline(offered):
     offered("")
 
-    assert api.select_pipelines() == api.PIPELINE_CHOICES
+    assert pipelines.select_pipelines() == pipelines.PIPELINE_CHOICES
 
 
 def test_setting_selects_pipelines_in_the_order_given(offered):
     offered(" global_moths_2024, moth_binary ,")
 
-    assert list(api.select_pipelines()) == ["global_moths_2024", "moth_binary"]
+    assert list(pipelines.select_pipelines()) == ["global_moths_2024", "moth_binary"]
 
 
 def test_explicit_list_takes_precedence_over_the_setting(offered):
     offered("global_moths_2024")
 
-    assert list(api.select_pipelines(["moth_binary"])) == ["moth_binary"]
+    assert list(pipelines.select_pipelines(["moth_binary"])) == ["moth_binary"]
 
 
 def test_unknown_pipeline_is_rejected_with_the_valid_names(offered):
     offered("moth_binary,global_moth_2024")
 
     with pytest.raises(ValueError, match="global_moth_2024") as excinfo:
-        api.select_pipelines()
+        pipelines.select_pipelines()
 
     assert "global_moths_2024" in str(excinfo.value)
 
@@ -96,11 +97,13 @@ def test_request_for_a_pipeline_not_offered_is_rejected_before_loading_models():
         "import json\n"
         "from fastapi.testclient import TestClient\n"
         "import trapdata.api.api as api\n"
-        "class RefusingDetector(api.APIMothDetector):\n"
+        "import trapdata.api.pipelines as pipelines\n"
+        "from trapdata.api.models.localization import APIMothDetector\n"
+        "class RefusingDetector(APIMothDetector):\n"
         "    def __init__(self, *args, **kwargs):\n"
         "        raise AssertionError('a model was loaded for a pipeline not offered')\n"
-        "for slug, pipeline in api.PIPELINE_CHOICES.items():\n"
-        "    api.PIPELINE_CHOICES[slug] = dataclasses.replace(\n"
+        "for slug, pipeline in pipelines.PIPELINE_CHOICES.items():\n"
+        "    pipelines.PIPELINE_CHOICES[slug] = dataclasses.replace(\n"
         "        pipeline, detector=RefusingDetector\n"
         "    )\n"
         "response = TestClient(api.app).post(\n"

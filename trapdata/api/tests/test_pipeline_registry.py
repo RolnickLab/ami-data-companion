@@ -21,15 +21,15 @@ import pytest
 import torch
 
 from trapdata.antenna import worker
-from trapdata.api import api
-from trapdata.api.api import (
+from trapdata.api import pipelines
+from trapdata.api.models.classification import APIMothClassifier, MothClassifierGlobal
+from trapdata.api.models.localization import APIMothDetector, APIObjectDetector
+from trapdata.api.pipelines import (
     PIPELINE_CHOICES,
     IntermediateStage,
     PipelineDefinition,
     run_classification_stages,
 )
-from trapdata.api.models.classification import APIMothClassifier, MothClassifierGlobal
-from trapdata.api.models.localization import APIMothDetector, APIObjectDetector
 from trapdata.api.schemas import (
     AlgorithmReference,
     BoundingBox,
@@ -187,7 +187,7 @@ def _run_process_engine(pipeline, detections, config=None):
         pipeline=pipeline,
         detector_results=detections,
         config=config or PipelineConfigRequest(),
-        run_stage=api._make_default_stage_runner(source_images=[]),
+        run_stage=pipelines._make_default_stage_runner(source_images=[]),
     )
 
 
@@ -208,11 +208,13 @@ def test_config_response_name_comes_from_the_pipeline_or_its_terminal():
     the terminal classifier's are."""
     gate, terminal = _gate("gate", {}), _terminal({})
 
-    named = api.make_pipeline_config_response(
+    named = pipelines.make_pipeline_config_response(
         _pipeline(gate, terminal, name="Custom name", description="Custom text"),
         slug="stub",
     )
-    unnamed = api.make_pipeline_config_response(_pipeline(gate, terminal), slug="stub")
+    unnamed = pipelines.make_pipeline_config_response(
+        _pipeline(gate, terminal), slug="stub"
+    )
 
     assert (named.name, named.description) == ("Custom name", "Custom text")
     assert (unnamed.name, unnamed.description) == (terminal.name, terminal.description)
@@ -325,7 +327,7 @@ def test_request_options_reach_every_stage_through_stage_options():
     """The terminal classifier receives ``example_config_param``; a gate
     receives no options."""
     received: dict[str, dict] = {}
-    default_runner = api._make_default_stage_runner(source_images=[])
+    default_runner = pipelines._make_default_stage_runner(source_images=[])
 
     def recording_runner(classifier_class, detections, terminal, options):
         received[classifier_class.algorithm_key] = options

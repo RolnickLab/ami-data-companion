@@ -4,12 +4,9 @@ from unittest import TestCase
 
 from fastapi.testclient import TestClient
 
-from trapdata.api.api import (
+from trapdata.api.api import PipelineChoice, PipelineRequest, PipelineResponse, app
+from trapdata.api.pipelines import (
     PIPELINE_CHOICES,
-    PipelineChoice,
-    PipelineRequest,
-    PipelineResponse,
-    app,
     make_algorithm_response,
     make_pipeline_config_response,
 )

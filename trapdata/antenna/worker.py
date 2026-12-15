@@ -15,14 +15,14 @@ from trapdata.antenna.client import get_full_service_name, get_jobs
 from trapdata.antenna.datasets import CUDAPrefetcher, get_rest_dataloader
 from trapdata.antenna.result_posting import ResultPoster
 from trapdata.antenna.schemas import AntennaTaskResult, AntennaTaskResultError
-from trapdata.api.api import (
+from trapdata.api.models.classification import APIMothClassifier
+from trapdata.api.models.localization import APIObjectDetector
+from trapdata.api.pipelines import (
     PIPELINE_CHOICES,
     PipelineDefinition,
     StageRunner,
     run_classification_stages,
 )
-from trapdata.api.models.classification import APIMothClassifier
-from trapdata.api.models.localization import APIObjectDetector
 from trapdata.api.schemas import (
     DetectionResponse,
     PipelineConfigRequest,
