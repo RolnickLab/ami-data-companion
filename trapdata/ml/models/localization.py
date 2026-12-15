@@ -581,7 +581,8 @@ class AnyBugObjectDetector_YOLO26s_Mixed_v2(YoloOBBObjectDetector):
 
     The weights are a copy of trained_models/Anybug-Mixed-v2-0.pt from
     Digital-Naturalism-Laboratories/Mothbot_Process at commit 889da44
-    (same SHA-256 as weights_sha256).
+    (same SHA-256 as weights_sha256). They are licensed under AGPL-3.0, as the
+    checkpoint's own metadata states.
     """
 
     name = "AnyBug Mixed v2.0 Detector"
@@ -603,5 +604,8 @@ class AnyBugObjectDetector_YOLO26s_Mixed_v2(YoloOBBObjectDetector):
     # The Mothbot app's config for this model uses a much lower IoU (0.1); the
     # Ultralytics default is kept until the two are compared on Antenna data.
     nms_iou_threshold = 0.7
-    # Dense moth sheets can hold more than Ultralytics' default of 300 boxes.
-    box_detections_per_img = 5000
+    # Each detection carries the scores and logits of every class of the species
+    # classifier (about 29,000 for the global one), so this cap bounds memory
+    # and result size. Dense moth sheets can hold more than Ultralytics' default
+    # of 300 boxes.
+    box_detections_per_img = 1000
