@@ -22,10 +22,6 @@ from .models.base import InferenceBaseClass
 from .models.localization import ObjectDetector
 
 
-def _is_detector(algorithm: type) -> bool:
-    return issubclass(algorithm, ObjectDetector)
-
-
 @dataclasses.dataclass(frozen=True)
 class PipelineStage:
     """One algorithm's place in a pipeline: a detector, a filter (with
@@ -62,6 +58,11 @@ class PipelineStage:
                 "the terminal pipeline stage"
             )
 
+    @property
+    def is_detector(self) -> bool:
+        """True when this pipeline stage's algorithm is a detector."""
+        return issubclass(self.algorithm, ObjectDetector)
+
 
 @dataclasses.dataclass(frozen=True)
 class PipelineDefinition:
@@ -69,8 +70,8 @@ class PipelineDefinition:
 
     ``stages[0]`` is the pipeline's one detector. Every later pipeline stage is a
     filter, except the last, which is the terminal pipeline stage. An algorithm
-    class appears only once, because the code that runs a pipeline keeps one
-    label per algorithm on a detection. The rules are checked on construction.
+    key appears only once, because the code that runs a pipeline keeps one label
+    per algorithm key on a detection. The rules are checked on construction.
 
     ``name`` and ``description`` are what a user choosing a pipeline sees. When
     unset, the terminal algorithm's are used, so set them whenever two pipelines
@@ -92,8 +93,8 @@ class PipelineDefinition:
                 "PipelineDefinition.stages must be a non-empty tuple of "
                 f"PipelineStage; got {pipeline_stages!r}"
             )
-        detector_stage, *classifier_stages = pipeline_stages
-        if not _is_detector(detector_stage.algorithm):
+        detector_stage, *stages_after_detector = pipeline_stages
+        if not detector_stage.is_detector:
             raise TypeError(
                 "The first pipeline stage must be the detector, "
                 "PipelineStage(<an ObjectDetector subclass>); "
@@ -104,19 +105,21 @@ class PipelineDefinition:
                 "The detector pipeline stage takes no pass_labels and is not "
                 "terminal; write PipelineStage(<detector class>)"
             )
-        if not classifier_stages or not classifier_stages[-1].terminal:
+        if not stages_after_detector or not stages_after_detector[-1].terminal:
             raise ValueError(
                 "The last pipeline stage must be a classifier with terminal=True, "
                 "such as PipelineStage(<classifier class>, terminal=True)"
             )
-        for position, pipeline_stage in enumerate(classifier_stages, start=1):
+        # Positions count the detector as pipeline stage 1, as a reader of the
+        # stages tuple counts them.
+        for position, pipeline_stage in enumerate(stages_after_detector, start=2):
             algorithm_name = pipeline_stage.algorithm.__name__
-            if _is_detector(pipeline_stage.algorithm):
+            if pipeline_stage.is_detector:
                 raise TypeError(
                     f"Pipeline stage {position} ({algorithm_name}) is a detector; "
                     "only the first pipeline stage may be a detector"
                 )
-            is_last = position == len(classifier_stages)
+            is_last = position == len(pipeline_stages)
             if not is_last and pipeline_stage.terminal:
                 raise ValueError(
                     f"Pipeline stage {position} ({algorithm_name}) is terminal but "
@@ -127,12 +130,17 @@ class PipelineDefinition:
                     f"Pipeline stage {position} ({algorithm_name}) is neither a "
                     "filter nor the last pipeline stage; give it pass_labels"
                 )
-        algorithm_classes = [s.algorithm for s in pipeline_stages]
-        if len(set(algorithm_classes)) != len(algorithm_classes):
-            raise ValueError(
-                "An algorithm class may appear only once in a pipeline; got "
-                f"{[a.__name__ for a in algorithm_classes]}"
-            )
+        classes_by_algorithm_key: dict[str, list[str]] = {}
+        for pipeline_stage in pipeline_stages:
+            classes_by_algorithm_key.setdefault(
+                pipeline_stage.algorithm.get_key(), []
+            ).append(pipeline_stage.algorithm.__name__)
+        for algorithm_key, class_names in classes_by_algorithm_key.items():
+            if len(class_names) > 1:
+                raise ValueError(
+                    f"An algorithm key may appear only once in a pipeline; "
+                    f"{class_names} share the key {algorithm_key!r}"
+                )
 
     @property
     def detector(self) -> type[ObjectDetector]:
@@ -141,6 +149,11 @@ class PipelineDefinition:
         return typing.cast(type[ObjectDetector], self.stages[0].algorithm)
 
     @property
-    def classifier_stages(self) -> tuple[PipelineStage, ...]:
+    def stages_after_detector(self) -> tuple[PipelineStage, ...]:
         """The pipeline stages after the detector, in the order they run."""
         return self.stages[1:]
+
+    @property
+    def terminal_algorithm(self) -> type[InferenceBaseClass]:
+        """The algorithm class of the terminal pipeline stage, which is last."""
+        return self.stages[-1].algorithm

@@ -7,7 +7,6 @@ import typing
 
 from ..common.logs import logger
 from ..ml.models.base import InferenceBaseClass
-from ..ml.models.localization import ObjectDetector
 from ..ml.pipeline_definition import PipelineDefinition, PipelineStage
 from ..ml.utils import resolve_model_url
 from . import settings
@@ -31,6 +30,7 @@ from .schemas import (
     DetectionResponse,
     PipelineConfigRequest,
     PipelineConfigResponse,
+    ProcessingServiceInfoResponse,
     SourceImage,
 )
 
@@ -78,7 +78,7 @@ def _require_api_pipeline_stage_classes(
     wrapper class, because the code here calls their API members."""
     for pipeline_stage in pipeline_definition.stages:
         algorithm_class = pipeline_stage.algorithm
-        if issubclass(algorithm_class, ObjectDetector):
+        if pipeline_stage.is_detector:
             if not issubclass(algorithm_class, APIObjectDetector):
                 raise TypeError(
                     f"Pipeline {pipeline_slug!r}: the detector must subclass "
@@ -93,7 +93,9 @@ def _require_api_pipeline_stage_classes(
 
 
 for _pipeline_slug, _pipeline_definition in PIPELINE_CHOICES.items():
-    _require_api_pipeline_stage_classes(_pipeline_slug, _pipeline_definition)
+    _require_api_pipeline_stage_classes(
+        pipeline_slug=_pipeline_slug, pipeline_definition=_pipeline_definition
+    )
 
 
 def parse_pipeline_setting(value: str) -> list[str]:
@@ -143,15 +145,17 @@ def top_label_for_algorithm(
 
 
 def make_category_map_response(
-    model: APIMothDetector | APIMothClassifier,
+    algorithm: APIObjectDetector | APIMothClassifier,
 ) -> AlgorithmCategoryMapResponse:
-    categories_sorted_by_index = sorted(model.category_map.items(), key=lambda x: x[0])
+    categories_sorted_by_index = sorted(
+        algorithm.category_map.items(), key=lambda x: x[0]
+    )
     # as list of dicts:
     categories_sorted_by_index = [
         {
             "index": index,
             "label": label,
-            "taxon_rank": model.default_taxon_rank,
+            "taxon_rank": algorithm.default_taxon_rank,
         }
         for index, label in categories_sorted_by_index
     ]
@@ -159,21 +163,21 @@ def make_category_map_response(
     return AlgorithmCategoryMapResponse(
         data=categories_sorted_by_index,
         labels=label_strings_sorted_by_index,
-        uri=resolve_model_url(model.labels_path),
+        uri=resolve_model_url(algorithm.labels_path),
     )
 
 
 def make_algorithm_config_response(
-    model: APIMothDetector | APIMothClassifier,
+    algorithm: APIObjectDetector | APIMothClassifier,
 ) -> AlgorithmConfigResponse:
-    category_map = make_category_map_response(model)
+    category_map = make_category_map_response(algorithm)
     return AlgorithmConfigResponse(
-        name=model.name,
-        key=model.get_key(),
-        task_type=model.task_type,
-        description=model.description,
+        name=algorithm.name,
+        key=algorithm.get_key(),
+        task_type=algorithm.task_type,
+        description=algorithm.description,
         category_map=category_map,
-        uri=resolve_model_url(model.weights_path),
+        uri=resolve_model_url(algorithm.weights_path),
     )
 
 
@@ -188,15 +192,14 @@ def make_pipeline_config_response(
     and from the terminal algorithm otherwise.
     """
     detector: APIObjectDetector = pipeline_definition.detector(source_images=[])
-    algorithm_configs = [make_algorithm_config_response(detector)]
-    for pipeline_stage in pipeline_definition.classifier_stages:
+    algorithm_configs = [make_algorithm_config_response(algorithm=detector)]
+    for pipeline_stage in pipeline_definition.stages_after_detector:
         algorithm: APIMothClassifier = pipeline_stage.algorithm(
             source_images=[], detections=[], terminal=pipeline_stage.terminal
         )
-        algorithm_configs.append(make_algorithm_config_response(algorithm))
+        algorithm_configs.append(make_algorithm_config_response(algorithm=algorithm))
 
-    # The loop ends on the terminal pipeline stage.
-    terminal_algorithm = algorithm
+    terminal_algorithm = pipeline_definition.terminal_algorithm
     return PipelineConfigResponse(
         name=pipeline_definition.name or terminal_algorithm.name,
         slug=slug,
@@ -297,12 +300,14 @@ def run_pipeline_stages(
     detections_to_return: list[DetectionResponse] = []
     detections_for_next_pipeline_stage = detector_results
 
-    for pipeline_stage in pipeline_definition.classifier_stages:
+    for pipeline_stage in pipeline_definition.stages_after_detector:
         algorithm_key = pipeline_stage.algorithm.get_key()
         processed_detections = run_pipeline_stage(
             algorithm_class=pipeline_stage.algorithm,
             detections=detections_for_next_pipeline_stage,
-            options=pipeline_stage_options(config, pipeline_stage),
+            options=pipeline_stage_options(
+                config=config, pipeline_stage=pipeline_stage
+            ),
         )
         if pipeline_stage.terminal:
             logger.info(
@@ -316,7 +321,9 @@ def run_pipeline_stages(
         rejected_detections: list[DetectionResponse] = []
         num_unlabelled = 0
         for detection in processed_detections:
-            top_label = top_label_for_algorithm(detection, algorithm_key)
+            top_label = top_label_for_algorithm(
+                detection=detection, algorithm_key=algorithm_key
+            )
             if top_label is None:
                 num_unlabelled += 1
             elif top_label in pipeline_stage.pass_labels:
@@ -354,3 +361,33 @@ def detect_from_urls(
         single=True,  # @TODO solve issues with reading images in multiprocessing
     )
     return detector.run()
+
+
+def initialize_service_info(
+    pipelines: list[str] | None = None,
+) -> ProcessingServiceInfoResponse:
+    """
+    Describe the pipelines this service offers, for the /info endpoint and for
+    registering the pipelines with Antenna.
+
+    Describing a pipeline loads its models into memory, so only the pipelines chosen
+    by select_pipelines are included.
+    """
+    pipeline_configs = [
+        make_pipeline_config_response(
+            pipeline_definition=pipeline_definition, slug=slug
+        )
+        for slug, pipeline_definition in select_pipelines(pipelines).items()
+    ]
+
+    _info = ProcessingServiceInfoResponse(
+        name="Antenna Inference API",
+        description=(
+            "The primary endpoint for processing images for the Antenna platform. "
+            "This API provides access to multiple detection and classification "
+            "algorithms by multiple labs for processing images of moths."
+        ),
+        pipelines=pipeline_configs,
+        # algorithms=list(algorithm_choices.values()),
+    )
+    return _info

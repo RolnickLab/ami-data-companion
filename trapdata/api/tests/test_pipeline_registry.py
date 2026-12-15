@@ -39,7 +39,7 @@ from trapdata.ml.models.localization import (
 from trapdata.ml.pipeline_definition import PipelineDefinition, PipelineStage
 
 # ---------------------------------------------------------------------------
-# Stub stages
+# Stub algorithms
 # ---------------------------------------------------------------------------
 
 
@@ -203,7 +203,7 @@ def _labels(detection: DetectionResponse) -> dict[str, tuple[str, bool]]:
 # ---------------------------------------------------------------------------
 
 
-def test_config_response_name_comes_from_the_pipeline_or_its_stub_terminal():
+def test_config_response_name_comes_from_the_pipeline_or_its_terminal():
     """A pipeline's own name and description are advertised when set; otherwise
     the terminal algorithm's are. The builder lists one algorithm per pipeline
     stage."""
@@ -238,13 +238,24 @@ def test_every_pipeline_advertises_a_distinct_name():
     slug_by_name: dict[str, str] = {}
     for slug, pipeline_definition in PIPELINE_CHOICES.items():
         advertised = (
-            pipeline_definition.name or pipeline_definition.stages[-1].algorithm.name
+            pipeline_definition.name or pipeline_definition.terminal_algorithm.name
         )
         assert advertised not in slug_by_name, (
             f"{slug!r} and {slug_by_name[advertised]!r} both advertise the name "
             f"{advertised!r}; set PipelineDefinition.name on one of them"
         )
         slug_by_name[advertised] = slug
+
+
+def test_every_registry_entry_is_detector_optional_moth_filter_terminal():
+    """Each pipeline on offer runs the moth detector, then the binary moth filter
+    or nothing, then one terminal classifier. Reads the registry only, so no
+    weights load."""
+    for slug, pipeline_definition in PIPELINE_CHOICES.items():
+        detector_stage, *middle_stages, terminal_stage = pipeline_definition.stages
+        assert detector_stage == pipelines.MOTH_DETECTOR, slug
+        assert middle_stages in ([], [pipelines.MOTH_FILTER]), slug
+        assert terminal_stage.terminal, slug
 
 
 # ---------------------------------------------------------------------------
@@ -262,7 +273,9 @@ def test_registry_check_requires_api_wrapper_classes():
         )
     )
     with pytest.raises(TypeError, match="APIObjectDetector"):
-        pipelines._require_api_pipeline_stage_classes("ml_detector", ml_detector)
+        pipelines._require_api_pipeline_stage_classes(
+            pipeline_slug="ml_detector", pipeline_definition=ml_detector
+        )
 
     ml_classifier = PipelineDefinition(
         (
@@ -271,7 +284,9 @@ def test_registry_check_requires_api_wrapper_classes():
         )
     )
     with pytest.raises(TypeError, match="APIMothClassifier"):
-        pipelines._require_api_pipeline_stage_classes("ml_classifier", ml_classifier)
+        pipelines._require_api_pipeline_stage_classes(
+            pipeline_slug="ml_classifier", pipeline_definition=ml_classifier
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -373,8 +388,10 @@ def test_process_and_worker_paths_classify_with_the_same_result():
         detector_results=[_make_detection(i) for i in ids],
         config=PipelineConfigRequest(),
         run_pipeline_stage=worker.make_pipeline_stage_runner_from_tensors(
-            worker._build_pipeline_algorithms(pipeline_definition),
-            {i: torch.zeros(3, 16, 16) for i in ids},
+            pipeline_algorithms=worker._build_pipeline_algorithms(
+                pipeline_definition=pipeline_definition
+            ),
+            image_tensors={i: torch.zeros(3, 16, 16) for i in ids},
         ),
     )
 
@@ -409,12 +426,14 @@ def test_worker_batch_splits_binary_labels_with_stub_models():
     }
 
     n_items, n_detections, batch_results, _, _ = worker._process_batch(
-        batch,
-        0,
-        _StubDetector(),
-        worker._build_pipeline_algorithms(pipeline_definition),
-        pipeline_definition,
-        "quebec_vermont_moths_2023",
+        batch=batch,
+        batch_num=0,
+        detector=_StubDetector(),
+        pipeline_algorithms=worker._build_pipeline_algorithms(
+            pipeline_definition=pipeline_definition
+        ),
+        pipeline_definition=pipeline_definition,
+        pipeline_slug="quebec_vermont_moths_2023",
     )
 
     assert (n_items, n_detections) == (3, 3)

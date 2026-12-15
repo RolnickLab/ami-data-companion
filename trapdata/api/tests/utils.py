@@ -79,18 +79,18 @@ def get_test_images(
     return source_images
 
 
-def get_pipeline_class(
+def get_terminal_algorithm_class(
     slug: str = "quebec_vermont_moths_2023",
 ) -> Type[APIMothClassifier]:
-    """Get classifier class by pipeline slug.
+    """Get the terminal algorithm class of a pipeline by its slug.
 
     Args:
         slug: Pipeline slug (default: "quebec_vermont_moths_2023")
 
     Returns:
-        APIMothClassifier class for the specified pipeline
+        APIMothClassifier class of the pipeline's terminal pipeline stage
     """
-    return PIPELINE_CHOICES[slug].stages[-1].algorithm
+    return PIPELINE_CHOICES[slug].terminal_algorithm
 
 
 @contextmanager

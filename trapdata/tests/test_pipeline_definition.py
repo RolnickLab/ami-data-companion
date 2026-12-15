@@ -17,94 +17,134 @@ DETECTOR = PipelineStage(MothObjectDetector_FasterRCNN_2023)
 MOTH_FILTER = PipelineStage(MothNonMothClassifier, pass_labels=("moth",))
 SPECIES = PipelineStage(GlobalMothSpeciesClassifier, terminal=True)
 
+# A subclass that inherits its parent's algorithm key.
+SameKeyClassifier = type("SameKeyClassifier", (MothNonMothClassifier,), {})
+
 
 def test_a_detector_filter_terminal_pipeline_is_valid():
     pipeline_definition = PipelineDefinition((DETECTOR, MOTH_FILTER, SPECIES))
 
     assert pipeline_definition.detector is MothObjectDetector_FasterRCNN_2023
-    assert pipeline_definition.classifier_stages == (MOTH_FILTER, SPECIES)
+    assert pipeline_definition.stages_after_detector == (MOTH_FILTER, SPECIES)
+    assert pipeline_definition.terminal_algorithm is GlobalMothSpeciesClassifier
+
+
+RULE_VIOLATIONS = {
+    "empty stages": (lambda: PipelineDefinition(()), TypeError, "non-empty tuple"),
+    "stages not a tuple": (
+        lambda: PipelineDefinition([DETECTOR, SPECIES]),
+        TypeError,
+        "non-empty tuple",
+    ),
+    "no detector": (
+        lambda: PipelineDefinition((SPECIES,)),
+        TypeError,
+        "first pipeline stage must be the detector",
+    ),
+    "detector not first": (
+        lambda: PipelineDefinition((MOTH_FILTER, DETECTOR, SPECIES)),
+        TypeError,
+        "first pipeline stage must be the detector",
+    ),
+    "two detectors": (
+        lambda: PipelineDefinition((DETECTOR, DETECTOR, SPECIES)),
+        TypeError,
+        r"Pipeline stage 2 \(MothObjectDetector_FasterRCNN_2023\) is a detector",
+    ),
+    "detector with pass_labels": (
+        lambda: PipelineDefinition(
+            (
+                PipelineStage(MothObjectDetector_FasterRCNN_2023, pass_labels=("x",)),
+                SPECIES,
+            )
+        ),
+        ValueError,
+        "detector pipeline stage takes no pass_labels",
+    ),
+    "detector with terminal=True": (
+        lambda: PipelineDefinition(
+            (PipelineStage(MothObjectDetector_FasterRCNN_2023, terminal=True), SPECIES)
+        ),
+        ValueError,
+        "detector pipeline stage takes no pass_labels and is not terminal",
+    ),
+    "no terminal stage": (
+        lambda: PipelineDefinition((DETECTOR,)),
+        ValueError,
+        "last pipeline stage must be a classifier with terminal=True",
+    ),
+    "last stage not terminal": (
+        lambda: PipelineDefinition((DETECTOR, MOTH_FILTER)),
+        ValueError,
+        "last pipeline stage must be a classifier with terminal=True",
+    ),
+    "middle stage neither filter nor terminal": (
+        lambda: PipelineDefinition(
+            (DETECTOR, PipelineStage(MothNonMothClassifier), SPECIES)
+        ),
+        ValueError,
+        r"Pipeline stage 2 \(MothNonMothClassifier\) is neither a filter",
+    ),
+    "terminal stage not last": (
+        lambda: PipelineDefinition(
+            (DETECTOR, PipelineStage(MothNonMothClassifier, terminal=True), SPECIES)
+        ),
+        ValueError,
+        r"Pipeline stage 2 \(MothNonMothClassifier\) is terminal but not last",
+    ),
+    "algorithm used twice": (
+        lambda: PipelineDefinition(
+            (
+                DETECTOR,
+                MOTH_FILTER,
+                PipelineStage(MothNonMothClassifier, terminal=True),
+            )
+        ),
+        ValueError,
+        "share the key",
+    ),
+    "two classes with one algorithm key": (
+        lambda: PipelineDefinition(
+            (DETECTOR, MOTH_FILTER, PipelineStage(SameKeyClassifier, terminal=True))
+        ),
+        ValueError,
+        r"\['MothNonMothClassifier', 'SameKeyClassifier'\] share the key",
+    ),
+    "algorithm not a model class": (
+        lambda: PipelineStage(int),
+        TypeError,
+        "subclasses InferenceBaseClass",
+    ),
+    "pass_labels not a tuple": (
+        lambda: PipelineStage(MothNonMothClassifier, pass_labels=["moth"]),
+        TypeError,
+        "non-empty tuple of label strings",
+    ),
+    "pass_labels empty": (
+        lambda: PipelineStage(MothNonMothClassifier, pass_labels=()),
+        TypeError,
+        "non-empty tuple of label strings",
+    ),
+    "pass_labels not strings": (
+        lambda: PipelineStage(MothNonMothClassifier, pass_labels=("moth", 1)),
+        TypeError,
+        "non-empty tuple of label strings",
+    ),
+    "filter marked terminal": (
+        lambda: PipelineStage(
+            MothNonMothClassifier, pass_labels=("moth",), terminal=True
+        ),
+        ValueError,
+        "cannot be the terminal pipeline stage",
+    ),
+}
 
 
 @pytest.mark.parametrize(
-    "make_definition, error",
-    [
-        (lambda: PipelineDefinition(()), TypeError),
-        (lambda: PipelineDefinition([DETECTOR, SPECIES]), TypeError),
-        (lambda: PipelineDefinition((SPECIES,)), TypeError),
-        (lambda: PipelineDefinition((MOTH_FILTER, DETECTOR, SPECIES)), TypeError),
-        (lambda: PipelineDefinition((DETECTOR, DETECTOR, SPECIES)), TypeError),
-        (lambda: PipelineDefinition((DETECTOR,)), ValueError),
-        (lambda: PipelineDefinition((DETECTOR, MOTH_FILTER)), ValueError),
-        (
-            lambda: PipelineDefinition(
-                (DETECTOR, PipelineStage(MothNonMothClassifier), SPECIES)
-            ),
-            ValueError,
-        ),
-        (
-            lambda: PipelineDefinition(
-                (
-                    DETECTOR,
-                    PipelineStage(MothNonMothClassifier, terminal=True),
-                    SPECIES,
-                )
-            ),
-            ValueError,
-        ),
-        (
-            lambda: PipelineDefinition(
-                (
-                    PipelineStage(
-                        MothObjectDetector_FasterRCNN_2023, pass_labels=("x",)
-                    ),
-                    SPECIES,
-                )
-            ),
-            ValueError,
-        ),
-        (
-            lambda: PipelineDefinition(
-                (
-                    DETECTOR,
-                    MOTH_FILTER,
-                    PipelineStage(MothNonMothClassifier, terminal=True),
-                )
-            ),
-            ValueError,
-        ),
-        (lambda: PipelineStage(int), TypeError),
-        (lambda: PipelineStage(MothNonMothClassifier, pass_labels=["moth"]), TypeError),
-        (lambda: PipelineStage(MothNonMothClassifier, pass_labels=()), TypeError),
-        (
-            lambda: PipelineStage(MothNonMothClassifier, pass_labels=("moth", 1)),
-            TypeError,
-        ),
-        (
-            lambda: PipelineStage(
-                MothNonMothClassifier, pass_labels=("moth",), terminal=True
-            ),
-            ValueError,
-        ),
-    ],
-    ids=[
-        "empty stages",
-        "stages not a tuple",
-        "no detector",
-        "detector not first",
-        "two detectors",
-        "no terminal stage",
-        "last stage not terminal",
-        "middle stage neither filter nor terminal",
-        "terminal stage not last",
-        "detector with pass_labels",
-        "algorithm used twice",
-        "algorithm not a model class",
-        "pass_labels not a tuple",
-        "pass_labels empty",
-        "pass_labels not strings",
-        "filter marked terminal",
-    ],
+    "make_definition, error, message",
+    RULE_VIOLATIONS.values(),
+    ids=RULE_VIOLATIONS.keys(),
 )
-def test_definition_rejects_each_rule_violation(make_definition, error):
-    with pytest.raises(error):
+def test_definition_rejects_each_rule_violation(make_definition, error, message):
+    with pytest.raises(error, match=message):
         make_definition()

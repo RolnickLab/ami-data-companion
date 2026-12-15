@@ -73,14 +73,16 @@ def test_service_info_loads_only_the_selected_pipelines(offered, monkeypatch):
     """
     described = []
 
-    def fake_pipeline_config(pipeline, slug):
+    def fake_pipeline_config(pipeline_definition, slug):
         described.append(slug)
         return PipelineConfigResponse(name=slug, slug=slug, version=1)
 
-    monkeypatch.setattr(api, "make_pipeline_config_response", fake_pipeline_config)
+    monkeypatch.setattr(
+        pipelines, "make_pipeline_config_response", fake_pipeline_config
+    )
     offered("moth_binary")
 
-    info = api.initialize_service_info()
+    info = pipelines.initialize_service_info()
 
     assert described == ["moth_binary"]
     assert [pipeline.slug for pipeline in info.pipelines] == ["moth_binary"]
@@ -106,7 +108,7 @@ def test_request_for_a_pipeline_not_offered_is_rejected_before_loading_models():
         "for slug, definition in pipelines.PIPELINE_CHOICES.items():\n"
         "    pipelines.PIPELINE_CHOICES[slug] = dataclasses.replace(\n"
         "        definition,\n"
-        "        stages=(PipelineStage(RefusingDetector), *definition.classifier_stages),\n"
+        "        stages=(PipelineStage(RefusingDetector), *definition.stages_after_detector),\n"
         "    )\n"
         "response = TestClient(api.app).post(\n"
         "    '/process',\n"
@@ -131,7 +133,7 @@ def test_registration_follows_the_settings_it_is_given(monkeypatch):
     described = []
     registered = []
 
-    def fake_pipeline_config(pipeline, slug):
+    def fake_pipeline_config(pipeline_definition, slug):
         described.append(slug)
         return PipelineConfigResponse(name=slug, slug=slug, version=1)
 
@@ -139,7 +141,9 @@ def test_registration_follows_the_settings_it_is_given(monkeypatch):
         registered.append([config.slug for config in kwargs["pipeline_configs"]])
         return True, "registered"
 
-    monkeypatch.setattr(api, "make_pipeline_config_response", fake_pipeline_config)
+    monkeypatch.setattr(
+        pipelines, "make_pipeline_config_response", fake_pipeline_config
+    )
     monkeypatch.setattr(registration, "register_pipelines_for_project", fake_register)
     settings = Settings(
         _env_file=None, antenna_api_auth_token="token", pipelines="moth_binary"

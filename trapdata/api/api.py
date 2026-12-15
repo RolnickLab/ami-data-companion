@@ -15,7 +15,7 @@ from ..common.logs import logger  # noqa: F401
 from .pipelines import (
     PIPELINE_CHOICES,
     detect_from_urls,
-    make_pipeline_config_response,
+    initialize_service_info,
     make_pipeline_stage_runner_from_urls,
     run_pipeline_stages,
     select_pipelines,
@@ -108,13 +108,17 @@ async def process(data: PipelineRequest) -> PipelineResponse:
     pipeline_slug = str(data.pipeline)
     pipeline_definition = PIPELINE_CHOICES[pipeline_slug]
 
-    detector_results = detect_from_urls(pipeline_definition, source_images)
+    detector_results = detect_from_urls(
+        pipeline_definition=pipeline_definition, source_images=source_images
+    )
 
     detections_to_return = run_pipeline_stages(
         pipeline_definition=pipeline_definition,
         detector_results=detector_results,
         config=data.config,
-        run_pipeline_stage=make_pipeline_stage_runner_from_urls(source_images),
+        run_pipeline_stage=make_pipeline_stage_runner_from_urls(
+            source_images=source_images
+        ),
     )
     end_time = time.time()
     seconds_elapsed = float(end_time - start_time)
@@ -185,34 +189,6 @@ async def readyz():
 # render image crops and bboxes on top of the original image
 # async def render(data: PipelineRequest) -> PipelineResponse:
 #     pass
-
-
-def initialize_service_info(
-    pipelines: list[str] | None = None,
-) -> ProcessingServiceInfoResponse:
-    """
-    Describe the pipelines this service offers, for the /info endpoint and for
-    registering the pipelines with Antenna.
-
-    Describing a pipeline loads its models into memory, so only the pipelines chosen
-    by select_pipelines are included.
-    """
-    pipeline_configs = [
-        make_pipeline_config_response(pipeline_definition, slug=slug)
-        for slug, pipeline_definition in select_pipelines(pipelines).items()
-    ]
-
-    _info = ProcessingServiceInfoResponse(
-        name="Antenna Inference API",
-        description=(
-            "The primary endpoint for processing images for the Antenna platform. "
-            "This API provides access to multiple detection and classification "
-            "algorithms by multiple labs for processing images of moths."
-        ),
-        pipelines=pipeline_configs,
-        # algorithms=list(algorithm_choices.values()),
-    )
-    return _info
 
 
 if __name__ == "__main__":

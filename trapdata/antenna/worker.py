@@ -141,15 +141,15 @@ def _build_pipeline_algorithms(
     pipeline_definition: PipelineDefinition,
 ) -> dict[type[InferenceBaseClass], APIMothClassifier]:
     """Load the algorithm of every pipeline stage after the detector once, so the
-    per-batch loop reuses the loaded weights instead of reloading a model for
-    each batch. Keyed by algorithm class, which PipelineDefinition keeps unique
-    within a pipeline.
+    per-batch loop reuses the loaded weights instead of reloading an algorithm
+    for each batch. Keyed by algorithm class; PipelineDefinition keeps algorithm
+    keys, and so classes, unique within a pipeline.
     """
     return {
         pipeline_stage.algorithm: pipeline_stage.algorithm(
             source_images=[], detections=[], terminal=pipeline_stage.terminal
         )
-        for pipeline_stage in pipeline_definition.classifier_stages
+        for pipeline_stage in pipeline_definition.stages_after_detector
     }
 
 
@@ -222,11 +222,13 @@ def make_pipeline_stage_runner_from_tensors(
         options: dict[str, typing.Any],
     ) -> list[DetectionResponse]:
         algorithm = pipeline_algorithms[algorithm_class]
-        # A model constructor stores keyword options as attributes, so the
+        # An algorithm's constructor stores keyword options as attributes, so the
         # preloaded algorithm receives them the same way.
         for option_name, option_value in options.items():
             setattr(algorithm, option_name, option_value)
-        return _classify_detections_from_tensors(algorithm, detections, image_tensors)
+        return _classify_detections_from_tensors(
+            algorithm=algorithm, detections=detections, image_tensors=image_tensors
+        )
 
     return run_pipeline_stage
 
@@ -263,9 +265,10 @@ def _process_batch(
     detector: APIObjectDetector,
     pipeline_algorithms: dict[type[InferenceBaseClass], APIMothClassifier],
     pipeline_definition: PipelineDefinition,
-    pipeline: str,
+    pipeline_slug: str,
 ) -> tuple[int, int, list[AntennaTaskResult], float, float]:
-    """Process a single batch of images through the pipeline's stages.
+    """Process a single batch of images through the pipeline stages of
+    ``pipeline_definition``.
 
     The detector comes from ``pipeline_definition.detector``, and every later
     pipeline stage runs through ``run_pipeline_stages``, the same engine the
@@ -281,8 +284,8 @@ def _process_batch(
         detector: The pipeline's detector instance (reset before call)
         pipeline_algorithms: Preloaded algorithms of the pipeline stages after the
             detector, keyed by class (see _build_pipeline_algorithms)
-        pipeline_definition: The pipeline's stages
-        pipeline: Pipeline slug for response payload
+        pipeline_definition: The pipeline to run
+        pipeline_slug: Pipeline slug for response payload
 
     Returns:
         (n_items, n_detections, batch_results, detect_time, classify_time)
@@ -312,7 +315,9 @@ def _process_batch(
         if isinstance(image_ids, (np.ndarray, torch.Tensor)):
             image_ids = image_ids.tolist()
 
-        n_items, detector_results = _detect_from_tensors(detector, images, image_ids)
+        n_items, detector_results = _detect_from_tensors(
+            detector=detector, images=images, image_ids=image_ids
+        )
         detect_time = (datetime.datetime.now() - batch_start_time).total_seconds()
 
         image_tensors = dict(zip(image_ids, images, strict=True))
@@ -323,7 +328,7 @@ def _process_batch(
             detector_results=detector_results,
             config=PipelineConfigRequest(),
             run_pipeline_stage=make_pipeline_stage_runner_from_tensors(
-                pipeline_algorithms, image_tensors
+                pipeline_algorithms=pipeline_algorithms, image_tensors=image_tensors
             ),
         )
         classify_time = (datetime.datetime.now() - classify_start).total_seconds()
@@ -346,7 +351,7 @@ def _process_batch(
         ):
             source_image = SourceImageResponse(id=image_id, url=image_url)
             pipeline_response = PipelineResultsResponse(
-                pipeline=pipeline,
+                pipeline=pipeline_slug,
                 source_images=[source_image],
                 detections=image_detections[image_id],
                 total_time=batch_elapsed / len(image_ids),
@@ -423,8 +428,8 @@ def _process_job(
     detector: APIObjectDetector | None = None
     pipeline_algorithms: dict[type[InferenceBaseClass], APIMothClassifier] = {}
 
-    # Every pipeline stage comes from the pipeline's definition and runs through
-    # the shared engine, so the worker has no per-pipeline branching.
+    # The detector and every later pipeline stage come from the pipeline's
+    # definition; the later pipeline stages run through run_pipeline_stages.
     pipeline_definition = PIPELINE_CHOICES[pipeline]
 
     if device is None:
@@ -464,7 +469,9 @@ def _process_job(
             # here, then reused across batches.
             if detector is None:
                 detector = pipeline_definition.detector(source_images=[])
-                pipeline_algorithms = _build_pipeline_algorithms(pipeline_definition)
+                pipeline_algorithms = _build_pipeline_algorithms(
+                    pipeline_definition=pipeline_definition
+                )
                 result_poster = ResultPoster(max_pending=MAX_PENDING_POSTS)
 
             assert detector is not None, "Detector not initialized"
@@ -473,12 +480,12 @@ def _process_job(
             did_work = True
 
             n_items, n_detections, batch_results, det_time, cls_time = _process_batch(
-                batch,
-                i,
-                detector,
-                pipeline_algorithms,
-                pipeline_definition,
-                pipeline,
+                batch=batch,
+                batch_num=i,
+                detector=detector,
+                pipeline_algorithms=pipeline_algorithms,
+                pipeline_definition=pipeline_definition,
+                pipeline_slug=pipeline,
             )
             items += n_items
             total_detections += n_detections
