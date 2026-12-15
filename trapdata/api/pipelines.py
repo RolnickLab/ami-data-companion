@@ -4,7 +4,6 @@ worker both run pipelines through the functions here.
 """
 
 import typing
-from collections.abc import Callable
 
 from ..common.logs import logger
 from ..ml.models.base import InferenceBaseClass
@@ -236,18 +235,24 @@ def make_pipeline_config_response(
     )
 
 
-# How one classifier stage (an intermediate gate or the terminal classifier) is
-# executed on the detections it is handed. Given the stage's class, its
-# detections, whether it is the terminal stage, and its per-request options
-# (from stage_options), the runner returns the stage instance with its
-# predictions attached to those detections and its ``results`` set to the
-# detections the engine passes on or returns. /process constructs a fresh model
-# and reads crops from image URLs; the worker reuses a preloaded model and
-# slices crops from image tensors already in memory.
-StageRunner = Callable[
-    [type[InferenceBaseClass], list[DetectionResponse], bool, dict[str, typing.Any]],
-    APIMothClassifier,
-]
+class RunClassifier(typing.Protocol):
+    """A function that runs one classifier on the given detections.
+
+    It attaches the classifier's label to each detection in place and returns
+    the classifier instance with ``results`` set to the detections it
+    classified. ``terminal`` says whether the classifier is the pipeline's last
+    one, and ``options`` holds the per-request options from stage_options.
+    """
+
+    def __call__(
+        self,
+        *,
+        classifier_class: type[InferenceBaseClass],
+        detections: list[DetectionResponse],
+        terminal: bool,
+        options: dict[str, typing.Any],
+    ) -> APIMothClassifier:
+        ...
 
 
 def stage_options(
@@ -255,8 +260,8 @@ def stage_options(
 ) -> dict[str, typing.Any]:
     """Return the per-request options for one classifier stage.
 
-    This is the only place that maps a request's config onto the stages, so both
-    stage runners give a stage the same options. ``example_config_param`` goes
+    This is the only place that maps a request's config onto the classifiers, so
+    the /process path and the worker give a classifier the same options. ``example_config_param`` goes
     to the terminal classifier only.
     """
     if terminal:
@@ -264,12 +269,14 @@ def stage_options(
     return {}
 
 
-def make_url_stage_runner(source_images: list[SourceImage]) -> StageRunner:
-    """The /process stage runner: construct each stage fresh, with its options as
-    keyword arguments, and run it through its own URL-reading dataset.
+def make_run_classifier_from_urls(source_images: list[SourceImage]) -> RunClassifier:
+    """Return the function that runs one classifier on the /process path. It
+    constructs the classifier with its options as keyword arguments and reads
+    each crop's image from its URL.
     """
 
-    def run_stage(
+    def run_classifier(
+        *,
         classifier_class: type[InferenceBaseClass],
         detections: list[DetectionResponse],
         terminal: bool,
@@ -286,26 +293,26 @@ def make_url_stage_runner(source_images: list[SourceImage]) -> StageRunner:
             "terminal": terminal,
             **options,
         }
-        stage: APIMothClassifier = classifier_class(**kwargs)
-        stage.run()
-        return stage
+        classifier: APIMothClassifier = classifier_class(**kwargs)
+        classifier.run()
+        return classifier
 
-    return run_stage
+    return run_classifier
 
 
 def run_classification_stages(
     pipeline: PipelineDefinition,
     detector_results: list[DetectionResponse],
     config: PipelineConfigRequest,
-    run_stage: StageRunner,
+    run_classifier: RunClassifier,
     algorithms_used: dict[str, AlgorithmConfigResponse] | None = None,
 ) -> list[DetectionResponse]:
     """Run each intermediate gate, then the terminal classifier, and return the
     detections to report.
 
     This is the classification engine for both the /process path and the
-    worker, so the two paths cannot drift. Only how one stage runs its inference
-    differs between them, and ``run_stage`` supplies that. Each stage receives
+    worker, so the two paths cannot drift. Only how one classifier runs differs
+    between them, and ``run_classifier`` supplies that. Each classifier receives
     its per-request options from ``stage_options``.
 
     Stages annotate the detections they are handed in place, and the gate split
@@ -327,11 +334,11 @@ def run_classification_stages(
     detections_for_next_stage: list[DetectionResponse] = detector_results
 
     for stage in pipeline.intermediates:
-        gate = run_stage(
-            stage.classifier,
-            detections_for_next_stage,
-            False,
-            stage_options(config, terminal=False),
+        gate = run_classifier(
+            classifier_class=stage.classifier,
+            detections=detections_for_next_stage,
+            terminal=False,
+            options=stage_options(config, terminal=False),
         )
         if algorithms_used is not None:
             algorithms_used[gate.get_key()] = make_algorithm_response(gate)
@@ -364,11 +371,11 @@ def run_classification_stages(
         "detections to the terminal classifier"
     )
 
-    classifier = run_stage(
-        pipeline.terminal,
-        detections_for_next_stage,
-        True,
-        stage_options(config, terminal=True),
+    classifier = run_classifier(
+        classifier_class=pipeline.terminal,
+        detections=detections_for_next_stage,
+        terminal=True,
+        options=stage_options(config, terminal=True),
     )
     if algorithms_used is not None:
         algorithms_used[classifier.get_key()] = make_algorithm_response(classifier)
@@ -377,15 +384,14 @@ def run_classification_stages(
     return detections_to_return
 
 
-def run_detector(
+def detect_from_urls(
     pipeline: PipelineDefinition,
     source_images: list[SourceImage],
     algorithms_used: dict[str, AlgorithmConfigResponse],
 ) -> list[DetectionResponse]:
-    """Run the pipeline's detector on the source images and return its detections.
-
-    This is the only detector call on the /process path. ``algorithms_used`` is
-    filled in place.
+    """Run the pipeline's detector on the /process path, reading each source
+    image from its URL, and return its detections. ``algorithms_used`` is filled
+    in place.
     """
     detector: APIObjectDetector = pipeline.detector(
         source_images=source_images,

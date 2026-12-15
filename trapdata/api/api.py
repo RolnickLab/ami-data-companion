@@ -14,10 +14,10 @@ from fastapi.middleware.gzip import GZipMiddleware
 from ..common.logs import logger  # noqa: F401
 from .pipelines import (
     PIPELINE_CHOICES,
+    detect_from_urls,
     make_pipeline_config_response,
-    make_url_stage_runner,
+    make_run_classifier_from_urls,
     run_classification_stages,
-    run_detector,
     select_pipelines,
 )
 from .schemas import AlgorithmConfigResponse
@@ -110,14 +110,14 @@ async def process(data: PipelineRequest) -> PipelineResponse:
 
     pipeline = PIPELINE_CHOICES[str(data.pipeline)]
 
-    detector_results = run_detector(pipeline, source_images, algorithms_used)
+    detector_results = detect_from_urls(pipeline, source_images, algorithms_used)
 
     detections_to_return = run_classification_stages(
         pipeline=pipeline,
         detector_results=detector_results,
         config=data.config,
         algorithms_used=algorithms_used,
-        run_stage=make_url_stage_runner(source_images),
+        run_classifier=make_run_classifier_from_urls(source_images),
     )
     end_time = time.time()
     seconds_elapsed = float(end_time - start_time)

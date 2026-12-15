@@ -19,7 +19,7 @@ from trapdata.api.models.classification import APIMothClassifier
 from trapdata.api.models.localization import APIObjectDetector
 from trapdata.api.pipelines import (
     PIPELINE_CHOICES,
-    StageRunner,
+    RunClassifier,
     run_classification_stages,
 )
 from trapdata.api.schemas import (
@@ -160,13 +160,13 @@ def _build_stage_models(
 
 
 def _classify_detections_from_tensors(
-    stage: APIMothClassifier,
+    classifier: APIMothClassifier,
     detections: list[DetectionResponse],
     image_tensors: dict[str, torch.Tensor],
 ) -> APIMothClassifier:
-    """Run one classifier stage over crops taken from the already-loaded image
-    tensors, annotating each detection in place, and return the stage with its
-    ``results`` set to the detections it classified.
+    """Run one classifier over crops taken from the already-loaded image
+    tensors, annotating each detection in place, and return the classifier with
+    its ``results`` set to the detections it classified.
 
     This is the worker's counterpart to ``APIMothClassifier.run()``. It slices
     each crop from the in-memory tensors the dataloader already produced, so the
@@ -176,8 +176,8 @@ def _classify_detections_from_tensors(
     It is logged and left out of ``results``, so it is not returned as a bare
     box.
     """
-    stage.reset(detections)
-    transforms = stage.get_transforms()
+    classifier.reset(detections)
+    transforms = classifier.get_transforms()
 
     crops = []
     valid_indices = []
@@ -188,7 +188,7 @@ def _classify_detections_from_tensors(
         x1, x2 = int(bbox.x1), int(bbox.x2)
         if y1 >= y2 or x1 >= x2:
             logger.warning(
-                f"Skipping {stage.name} detection {idx} with invalid bbox: "
+                f"Skipping {classifier.name} detection {idx} with invalid bbox: "
                 f"({x1},{y1})->({x2},{y2})"
             )
             continue
@@ -198,44 +198,45 @@ def _classify_detections_from_tensors(
 
     if crops:
         batched_crops = torch.stack(crops)
-        stage_out = stage.predict_batch(batched_crops)
-        stage_out = stage.post_process_batch(stage_out)
+        predictions_batch = classifier.predict_batch(batched_crops)
+        predictions_batch = classifier.post_process_batch(predictions_batch)
         for crop_i, idx in enumerate(valid_indices):
             detection = detections[idx]
-            stage.update_detection_classification(
+            classifier.update_detection_classification(
                 seconds_per_item=0,
                 image_id=detection.source_image_id,
                 detection_idx=idx,
-                predictions=stage_out[crop_i],
+                predictions=predictions_batch[crop_i],
             )
 
-    stage.results = [detections[idx] for idx in valid_indices]
-    return stage
+    classifier.results = [detections[idx] for idx in valid_indices]
+    return classifier
 
 
-def make_tensor_stage_runner(
+def make_run_classifier_from_tensors(
     stage_models: dict[type[InferenceBaseClass], APIMothClassifier],
     image_tensors: dict[str, torch.Tensor],
-) -> StageRunner:
-    """The worker's stage runner: reuse the preloaded model for each stage and
-    classify crops sliced from the batch's image tensors.
+) -> RunClassifier:
+    """Return the function that runs one classifier on the worker path. It reuses
+    the preloaded model and slices each crop from the batch's image tensors.
     """
 
-    def run_stage(
+    def run_classifier(
+        *,
         classifier_class: type[InferenceBaseClass],
         detections: list[DetectionResponse],
         terminal: bool,
         options: dict[str, typing.Any],
     ) -> APIMothClassifier:
-        stage = stage_models[classifier_class]
-        stage.terminal = terminal
+        classifier = stage_models[classifier_class]
+        classifier.terminal = terminal
         # A model constructor stores keyword options as attributes, so the
         # preloaded model receives them the same way.
         for name, value in options.items():
-            setattr(stage, name, value)
-        return _classify_detections_from_tensors(stage, detections, image_tensors)
+            setattr(classifier, name, value)
+        return _classify_detections_from_tensors(classifier, detections, image_tensors)
 
-    return run_stage
+    return run_classifier
 
 
 def _detect_from_tensors(
@@ -243,10 +244,9 @@ def _detect_from_tensors(
     images: list[torch.Tensor],
     image_ids: list[str],
 ) -> tuple[int, list[DetectionResponse]]:
-    """Run the pipeline's detector over one batch of in-memory images.
-
-    This is the only detector call on the worker path. Returns the number of
-    images the detector processed and the detections it found.
+    """Run the pipeline's detector on the worker path, over one batch of image
+    tensors already in memory. Returns the number of images the detector
+    processed and the detections it found.
     """
     # output is dict of "boxes", "labels", "scores"
     batch_output = []
@@ -330,7 +330,9 @@ def _process_batch(
             pipeline=pipeline_def,
             detector_results=detector_results,
             config=PipelineConfigRequest(),
-            run_stage=make_tensor_stage_runner(stage_models, image_tensors),
+            run_classifier=make_run_classifier_from_tensors(
+                stage_models, image_tensors
+            ),
         )
         classify_time = (datetime.datetime.now() - classify_start).total_seconds()
 

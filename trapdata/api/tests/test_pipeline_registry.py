@@ -11,7 +11,7 @@ The tests pin these rules:
 * a gate returns the detections it rejects with its own label marked
   non-terminal, and leaves out the detections it did not classify;
 * per-request options reach the stages through ``stage_options``;
-* the /process stage runner and the worker stage runner give the same result.
+* the /process path and the worker run classifiers with the same result.
 """
 
 import datetime
@@ -56,8 +56,8 @@ def _make_detection(detection_id: str) -> DetectionResponse:
 class _StubStage(APIMothClassifier):
     """A classifier stage that loads no weights.
 
-    It works with both stage runners. The /process runner constructs it and
-    calls ``run``; the worker runner calls ``reset``, ``predict_batch``,
+    It works on both paths. The /process path constructs it and
+    calls ``run``; the worker path calls ``reset``, ``predict_batch``,
     ``post_process_batch`` and ``update_detection_classification``. Either way,
     each detection gets the label that ``labels`` holds for its
     ``source_image_id``. ``run`` leaves the detections in ``unread_ids``
@@ -181,12 +181,12 @@ def _pipeline(
 
 
 def _run_process_engine(pipeline, detections, config=None):
-    """Run the engine with the /process stage runner."""
+    """Run the engine as the /process path does."""
     return run_classification_stages(
         pipeline=pipeline,
         detector_results=detections,
         config=config or PipelineConfigRequest(),
-        run_stage=pipelines.make_url_stage_runner(source_images=[]),
+        run_classifier=pipelines.make_run_classifier_from_urls(source_images=[]),
     )
 
 
@@ -306,25 +306,30 @@ def test_request_options_reach_every_stage_through_stage_options():
     """The terminal classifier receives ``example_config_param``; a gate
     receives no options."""
     received: dict[str, dict] = {}
-    default_runner = pipelines.make_url_stage_runner(source_images=[])
+    run_from_urls = pipelines.make_run_classifier_from_urls(source_images=[])
 
-    def recording_runner(classifier_class, detections, terminal, options):
+    def recording_run_classifier(*, classifier_class, detections, terminal, options):
         received[classifier_class.algorithm_key] = options
-        return default_runner(classifier_class, detections, terminal, options)
+        return run_from_urls(
+            classifier_class=classifier_class,
+            detections=detections,
+            terminal=terminal,
+            options=options,
+        )
 
     run_classification_stages(
         pipeline=_pipeline(_gate("gate", {"d0": "pass"}), _terminal({"d0": "x"})),
         detector_results=[_make_detection("d0")],
         config=PipelineConfigRequest(example_config_param=3),
-        run_stage=recording_runner,
+        run_classifier=recording_run_classifier,
     )
 
     assert received == {"gate": {}, "species": {"example_config_param": 3}}
 
 
-def test_process_and_worker_stage_runners_give_the_same_result():
-    """The /process runner (construct each stage, then ``run``) and the worker
-    runner (preloaded models over image tensors) return the same detections
+def test_process_and_worker_paths_classify_with_the_same_result():
+    """The /process path (construct each classifier, then ``run``) and the worker
+    path (preloaded models over image tensors) return the same detections
     with the same labels and terminal flags."""
     labels = {"d0": "pass", "d1": "reject", "d2": "pass"}
     pipeline = _pipeline(
@@ -337,7 +342,7 @@ def test_process_and_worker_stage_runners_give_the_same_result():
         pipeline=pipeline,
         detector_results=[_make_detection(i) for i in ids],
         config=PipelineConfigRequest(),
-        run_stage=worker.make_tensor_stage_runner(
+        run_classifier=worker.make_run_classifier_from_tensors(
             worker._build_stage_models(pipeline),
             {i: torch.zeros(3, 16, 16) for i in ids},
         ),
