@@ -7,7 +7,6 @@ from trapdata.antenna.schemas import (
     AsyncPipelineRegistrationRequest,
     AsyncPipelineRegistrationResponse,
 )
-from trapdata.api.api import initialize_service_info
 from trapdata.api.pipelines import parse_pipeline_setting, select_pipelines
 from trapdata.api.utils import get_http_session
 from trapdata.common.logs import logger
@@ -134,6 +133,10 @@ def register_pipelines(
     if not projects_to_process:
         logger.warning("No projects found to register pipelines for")
         return
+
+    # Imported here because importing the API module builds the FastAPI app, which
+    # the worker does not need when it imports this package.
+    from trapdata.api.api import initialize_service_info
 
     # Initialize service info once to get pipeline configurations
     logger.info("Initializing pipeline configurations...")

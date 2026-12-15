@@ -45,10 +45,10 @@ def _offered_pipeline_slugs() -> list[str]:
     Name the pipelines for the request and response schema, so that the API docs list
     only the pipelines this server offers.
 
-    The schema is built once, when this module is imported. Every ami command imports
-    this module, so an invalid AMI_PIPELINES setting must not break the import: it
-    falls back to every pipeline here, and the API server still refuses to start,
-    because initialize_service_info calls select_pipelines again at startup.
+    The schema is built once, when this module is imported. An invalid AMI_PIPELINES
+    setting must not break the import, so it falls back to every pipeline here. The
+    API server still refuses to start, because initialize_service_info calls
+    select_pipelines again at startup.
     """
     try:
         return list(select_pipelines())

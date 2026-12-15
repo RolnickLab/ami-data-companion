@@ -242,8 +242,8 @@ def test_api_docs_list_only_the_offered_pipelines():
 
 def test_invalid_setting_keeps_imports_working_but_stops_the_server():
     """
-    Every ami command imports the API module, so a typo in AMI_PIPELINES must not
-    break the import, while the API server must still refuse to start.
+    A typo in AMI_PIPELINES must not break importing the API module, while the API
+    server must still refuse to start.
     """
     result = run_in_fresh_interpreter(
         "moth_binary,not_a_pipeline",
