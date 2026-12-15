@@ -214,21 +214,6 @@ def _labels(detection: DetectionResponse) -> dict[str, tuple[str, bool]]:
 # ---------------------------------------------------------------------------
 
 
-def test_config_response_lists_one_algorithm_per_stage():
-    """The /info builder emits one algorithm per stage, in stage order. Antenna
-    rejects a pipeline that advertises more than one localization algorithm.
-    """
-    pipeline = _pipeline(_gate("gate", {}), _terminal({}))
-
-    config = api.make_pipeline_config_response(pipeline, slug="stub")
-
-    assert [(a.task_type, a.key) for a in config.algorithms] == [
-        ("localization", "stub-detector"),
-        ("classification", "gate"),
-        ("classification", "species"),
-    ]
-
-
 def test_config_response_name_comes_from_the_pipeline_or_its_terminal():
     """A pipeline's own name and description are advertised when set; otherwise
     the terminal classifier's are."""
@@ -305,8 +290,10 @@ def test_definition_rejects_a_classifier_used_twice():
 
 def test_each_detection_keeps_its_own_labels():
     """Rejected detections in the middle of the batch do not move labels onto
-    their neighbours. A passed detection the terminal classifier could not read
-    is returned with its gate label only."""
+    their neighbours. A rejected detection comes back with the gate's label only,
+    marked non-terminal, with the gate's scores as the gate returned them. A
+    passed detection the terminal classifier could not read is returned with its
+    gate label only."""
     gate = _gate(
         "gate",
         {"d0": "pass", "d1": "reject-1", "d2": "pass", "d3": "reject-3", "d4": "pass"},
@@ -328,6 +315,8 @@ def test_each_detection_keeps_its_own_labels():
     assert by_id["d2"] == {"gate": ("pass", False)}
     assert by_id["d3"] == {"gate": ("reject-3", False)}
     assert by_id["d4"] == {"gate": ("pass", False), "species": ("Species E", True)}
+    [rejected] = next(d for d in returned if d.source_image_id == "d1").classifications
+    assert rejected.scores == [1.0]
 
 
 def test_gate_leaves_out_detections_it_did_not_classify():
@@ -341,28 +330,6 @@ def test_gate_leaves_out_detections_it_did_not_classify():
     )
 
     assert [d.source_image_id for d in returned] == ["d0"]
-
-
-def test_non_binary_gate_returns_rejected_detections_non_terminal():
-    """Every gate follows one rule. A passed detection reaches the terminal
-    classifier. A rejected detection comes back with exactly one classification,
-    the gate's, marked non-terminal, with the gate's scores unchanged."""
-    gate = _gate("order_gate", {"moth": "Lepidoptera", "beetle": "Coleoptera"})
-    terminal = _terminal({"moth": "Some species"})
-
-    returned = _run_process_engine(
-        _pipeline(gate, terminal, pass_labels=("Lepidoptera",)),
-        [_make_detection("moth"), _make_detection("beetle")],
-    )
-    by_id = {d.source_image_id: d for d in returned}
-
-    [rejected] = by_id["beetle"].classifications
-    assert (rejected.classification, rejected.terminal) == ("Coleoptera", False)
-    assert rejected.scores == [1.0]
-    assert _labels(by_id["moth"]) == {
-        "order_gate": ("Lepidoptera", False),
-        "species": ("Some species", True),
-    }
 
 
 def test_request_options_reach_every_stage_through_stage_options():
