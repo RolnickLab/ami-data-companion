@@ -13,6 +13,7 @@ import pathlib
 import subprocess
 import sys
 
+import click
 import pytest
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
@@ -252,7 +253,8 @@ def test_worker_options_before_a_subcommand_are_rejected(monkeypatch, subcommand
     result = CliRunner().invoke(cli, ["--project", "7", subcommand])
 
     assert result.exit_code != 0
-    assert f"{subcommand} --project" in result.output
+    # CI forces colour, so strip the ANSI codes Rich adds before matching text.
+    assert f"{subcommand} --project" in click.unstyle(result.output)
 
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
