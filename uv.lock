@@ -2853,7 +2853,6 @@ dependencies = [
     { name = "imagesize" },
     { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "numpy", version = "2.4.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
-    { name = "opencv-python-headless" },
     { name = "pandas", version = "2.3.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "pandas", version = "3.0.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "pillow" },
@@ -2871,12 +2870,15 @@ dependencies = [
     { name = "torch" },
     { name = "torchvision" },
     { name = "typer" },
-    { name = "ultralytics", version = "8.4.123", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11' and sys_platform == 'darwin'" },
-    { name = "ultralytics", version = "8.4.239", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11' or sys_platform != 'darwin'" },
     { name = "uvicorn" },
 ]
 
 [package.optional-dependencies]
+anybug = [
+    { name = "opencv-python-headless" },
+    { name = "ultralytics", version = "8.4.123", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11' and sys_platform == 'darwin'" },
+    { name = "ultralytics", version = "8.4.239", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11' or sys_platform != 'darwin'" },
+]
 gui = [
     { name = "kivy", extra = ["base"] },
     { name = "plyer" },
@@ -2908,7 +2910,7 @@ requires-dist = [
     { name = "imagesize", specifier = ">=1.4.1" },
     { name = "kivy", extras = ["base"], marker = "extra == 'gui'", specifier = ">=2.3" },
     { name = "numpy", specifier = ">=1.26" },
-    { name = "opencv-python-headless", specifier = ">=4.6,<5" },
+    { name = "opencv-python-headless", marker = "extra == 'anybug'", specifier = ">=4.6,<5" },
     { name = "pandas", specifier = ">=2.0" },
     { name = "pillow", specifier = ">=10.0" },
     { name = "plyer", marker = "extra == 'gui'", specifier = ">=2.1" },
@@ -2928,10 +2930,10 @@ requires-dist = [
     { name = "torch", specifier = ">=2.5" },
     { name = "torchvision", specifier = ">=0.20" },
     { name = "typer", specifier = ">=0.12.3,<1" },
-    { name = "ultralytics", specifier = ">=8.4" },
+    { name = "ultralytics", marker = "extra == 'anybug'", specifier = ">=8.4" },
     { name = "uvicorn", specifier = ">=0.20" },
 ]
-provides-extras = ["gui", "postgres"]
+provides-extras = ["anybug", "gui", "postgres"]
 
 [package.metadata.requires-dev]
 dev = [

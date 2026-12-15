@@ -17,10 +17,19 @@ import pytest
 import torch
 
 from trapdata.ml.models.localization import (
+    ANYBUG_EXTRA_INSTALL_HINT,
     AnyBugObjectDetector_YOLO26s_Mixed_v2,
     _corners_to_yolo_detection,
     _load_ultralytics_yolo,
     _tensor_to_bgr_numpy,
+    ultralytics_installed,
+)
+
+# The tests that import Ultralytics skip where the optional dependency is not
+# installed. The check does not import it, so its online checks stay off.
+requires_ultralytics = pytest.mark.skipif(
+    not ultralytics_installed(),
+    reason=f"Ultralytics is not installed; install it with {ANYBUG_EXTRA_INSTALL_HINT}",
 )
 
 
@@ -156,6 +165,7 @@ def test_predict_batch_gives_each_image_the_same_letterbox_as_alone():
     assert results == [10, 20, 30]
 
 
+@requires_ultralytics
 def test_yolo_loader_refuses_a_checkpoint_with_the_wrong_checksum(tmp_path):
     """Ultralytics unpickles checkpoints, which can run code, so a weights file
     must match its pinned SHA-256 before it is loaded."""
@@ -239,6 +249,7 @@ print(json.dumps(calls))
 """
 
 
+@requires_ultralytics
 def test_yolo_detector_makes_no_network_calls(tmp_path):
     """The service processes partner data and must not contact third parties.
     Ultralytics checks whether the host is online when it is imported and

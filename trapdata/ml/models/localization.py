@@ -1,5 +1,6 @@
 import dataclasses
 import hashlib
+import importlib.util
 import os
 import pathlib
 
@@ -403,6 +404,20 @@ def _tensor_to_bgr_numpy(t: torch.Tensor) -> np.ndarray:
     return (t.permute(1, 2, 0).cpu().numpy() * 255).astype(np.uint8)[..., ::-1]
 
 
+# The command that installs the optional dependencies of the YOLO detectors.
+ANYBUG_EXTRA_INSTALL_HINT = 'pip install "trapdata[anybug]"'
+
+
+def ultralytics_installed() -> bool:
+    """Return whether Ultralytics, an optional dependency, can be imported.
+
+    Ultralytics is installed with the ``anybug`` extra. The check looks the
+    package up without importing it, because importing it starts its online
+    checks before _import_ultralytics_offline can turn them off.
+    """
+    return importlib.util.find_spec("ultralytics") is not None
+
+
 def _import_ultralytics_offline():
     """Import Ultralytics with its online features turned off and return YOLO.
 
@@ -417,7 +432,15 @@ def _import_ultralytics_offline():
     # The service processes partner data and must not contact third parties.
     os.environ.setdefault("YOLO_OFFLINE", "true")
     os.environ.setdefault("YOLO_AUTOINSTALL", "false")
-    from ultralytics import YOLO
+    # Imported here, not at the top of the module, so the services start
+    # without Ultralytics when they offer no YOLO pipeline.
+    try:
+        from ultralytics import YOLO
+    except ImportError as error:
+        raise ImportError(
+            "The YOLO detectors need Ultralytics, which is not installed. "
+            f"Install it with: {ANYBUG_EXTRA_INSTALL_HINT}"
+        ) from error
     from ultralytics.utils import SETTINGS
 
     if SETTINGS.get("sync"):

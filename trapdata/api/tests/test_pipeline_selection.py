@@ -66,6 +66,27 @@ def test_unknown_pipeline_is_rejected_with_the_valid_names(offered):
     assert "global_moths_2024" in str(excinfo.value)
 
 
+def test_anybug_pipeline_without_the_extra_names_the_extra(offered, monkeypatch):
+    """On a deployment without Ultralytics, naming an AnyBug pipeline must say
+    which extra to install, because the slug itself is spelled correctly."""
+    monkeypatch.setattr(
+        pipelines,
+        "PIPELINE_CHOICES",
+        pipelines.build_pipeline_choices(include_anybug_pipelines=False),
+    )
+    offered("moth_binary,anybug_mixed_v2_insect_orders_2025,not_a_pipeline")
+
+    with pytest.raises(ValueError) as excinfo:
+        pipelines.select_pipelines()
+
+    message = str(excinfo.value)
+    assert "anybug_mixed_v2_insect_orders_2025 need the anybug extra" in message
+    assert "trapdata[anybug]" in message
+    assert "Unknown pipeline(s) in the AMI_PIPELINES setting: not_a_pipeline." in (
+        message
+    )
+
+
 def test_service_info_loads_only_the_selected_pipelines(offered, monkeypatch):
     """
     Describing a pipeline for /info and for registration loads its models, so a
