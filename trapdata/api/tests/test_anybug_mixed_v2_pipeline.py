@@ -21,7 +21,6 @@ from trapdata.antenna.tests.antenna_api_server import app as antenna_app
 from trapdata.antenna.worker import _process_job
 from trapdata.api.api import PipelineChoice, PipelineRequest, PipelineResponse, app
 from trapdata.api.models.classification import InsectOrderClassifier
-from trapdata.api.models.localization import APIAnyBugDetector_YOLO26s_Mixed_v2
 from trapdata.api.schemas import DetectionResponse
 from trapdata.api.tests.image_server import StaticFileTestServer
 from trapdata.api.tests.utils import get_test_images, patch_antenna_api_requests
@@ -39,7 +38,7 @@ def _boxes_and_orders(
     """Return each detection's box and terminal order label, sorted by box."""
     rows = []
     for detection in detections:
-        assert detection.algorithm.key == APIAnyBugDetector_YOLO26s_Mixed_v2.get_key()
+        assert detection.algorithm.key == "anybug_mixed_v2_detector"
         (terminal,) = [c for c in detection.classifications if c.terminal]
         assert terminal.algorithm.key == InsectOrderClassifier.get_key()
         b = detection.bbox

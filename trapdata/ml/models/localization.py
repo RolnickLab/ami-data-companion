@@ -559,6 +559,9 @@ class AnyBugObjectDetector_YOLO26s_Mixed_v2(YoloOBBObjectDetector):
     """
 
     name = "AnyBug Mixed v2.0 Detector"
+    # Antenna stores the key on every detection, so it is fixed here rather than
+    # derived from the name, which would give "anybug_mixed_v20_detector".
+    key = "anybug_mixed_v2_detector"
     weights_path = "anybug/detection/Anybug-Mixed-v2-0.pt"
     weights_sha256 = "5e7926f081704dbdf19014bc4240e35e0bea1290c71f595fe4db39d1621db167"
     description = (
