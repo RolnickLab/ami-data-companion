@@ -72,7 +72,7 @@ def test_service_info_loads_only_the_selected_pipelines(offered, monkeypatch):
     """
     described = []
 
-    def fake_pipeline_config(Classifier, slug):
+    def fake_pipeline_config(pipeline, slug):
         described.append(slug)
         return PipelineConfigResponse(name=slug, slug=slug, version=1)
 
@@ -92,12 +92,17 @@ def test_request_for_a_pipeline_not_offered_is_rejected_before_loading_models():
     """
     result = run_in_fresh_interpreter(
         "moth_binary",
+        "import dataclasses\n"
         "import json\n"
         "from fastapi.testclient import TestClient\n"
         "import trapdata.api.api as api\n"
-        "def refuse(*args, **kwargs):\n"
-        "    raise AssertionError('a model was loaded for a pipeline not offered')\n"
-        "api.APIMothDetector = refuse\n"
+        "class RefusingDetector(api.APIMothDetector):\n"
+        "    def __init__(self, *args, **kwargs):\n"
+        "        raise AssertionError('a model was loaded for a pipeline not offered')\n"
+        "for slug, pipeline in api.PIPELINE_CHOICES.items():\n"
+        "    api.PIPELINE_CHOICES[slug] = dataclasses.replace(\n"
+        "        pipeline, detector=RefusingDetector\n"
+        "    )\n"
         "response = TestClient(api.app).post(\n"
         "    '/process',\n"
         "    json={'pipeline': 'quebec_vermont_moths_2023', 'source_images': []},\n"
@@ -121,7 +126,7 @@ def test_registration_follows_the_settings_it_is_given(monkeypatch):
     described = []
     registered = []
 
-    def fake_pipeline_config(Classifier, slug):
+    def fake_pipeline_config(pipeline, slug):
         described.append(slug)
         return PipelineConfigResponse(name=slug, slug=slug, version=1)
 

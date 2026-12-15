@@ -39,7 +39,7 @@ def get_test_image_urls(
             and differs between checkouts.
 
     Returns:
-        List of image URLs from the file server, in filename order
+        List of image URLs from the file server
     """
     images_dir = test_images_dir / subdir
     if filenames is None:
