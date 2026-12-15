@@ -1,5 +1,6 @@
 import dataclasses
 import hashlib
+import os
 import pathlib
 
 import numpy as np
@@ -400,13 +401,35 @@ def _tensor_to_bgr_numpy(t: torch.Tensor) -> np.ndarray:
     return (t.permute(1, 2, 0).cpu().numpy() * 255).astype(np.uint8)[..., ::-1]
 
 
+def _import_ultralytics_offline():
+    """Import Ultralytics with its online features turned off and return YOLO.
+
+    On import Ultralytics checks whether the host is online with a DNS lookup,
+    and on predict it sends usage events when its ``sync`` setting is on. It can
+    also install missing packages on its own. ``YOLO_OFFLINE`` skips the online
+    check, which also disables events and downloads, and ``YOLO_AUTOINSTALL``
+    stops package installs. Both are read once, on the first import, so they
+    are set before it; an operator can still override them in the environment.
+    ``sync`` is turned off as well, in case Ultralytics was imported earlier.
+    """
+    # The service processes partner data and must not contact third parties.
+    os.environ.setdefault("YOLO_OFFLINE", "true")
+    os.environ.setdefault("YOLO_AUTOINSTALL", "false")
+    from ultralytics import YOLO
+    from ultralytics.utils import SETTINGS
+
+    if SETTINGS.get("sync"):
+        SETTINGS.update({"sync": False})
+    return YOLO
+
+
 def _load_ultralytics_yolo(weights_path, expected_sha256: str):
     """Load an ultralytics YOLO checkpoint after checking its SHA-256.
 
     Ultralytics unpickles checkpoints, and unpickling can run code, so only a
     file that matches the published weights is loaded.
     """
-    from ultralytics import YOLO
+    YOLO = _import_ultralytics_offline()
 
     digest = hashlib.sha256(pathlib.Path(weights_path).read_bytes()).hexdigest()
     if digest != expected_sha256:

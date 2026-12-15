@@ -6,6 +6,10 @@ batch, boxes are clamped to the image, and boxes with no area are dropped. The
 model itself runs in trapdata/api/tests/test_anybug_mixed_v2_pipeline.py.
 """
 
+import json
+import os
+import subprocess
+import sys
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -193,3 +197,70 @@ def test_desktop_app_offers_only_its_fasterrcnn_detectors(monkeypatch):
 
     monkeypatch.setattr(AnyBugObjectDetector_YOLO26s_Mixed_v2, "api_only", False)
     assert AnyBugObjectDetector_YOLO26s_Mixed_v2 in desktop_object_detectors()
+
+
+# Runs in a fresh interpreter. It replaces the network entry points with
+# recorders before anything imports Ultralytics, then loads the AnyBug detector
+# and runs it on a test image. A DNS lookup "succeeds", so Ultralytics believes
+# the host is online; every other call fails. Only calls made from Ultralytics
+# code are recorded, so downloading our own weights does not count.
+_NETWORK_PROBE = """
+import json, pathlib, socket, traceback, urllib.request
+import requests
+
+calls = []
+
+def record(name, result=None):
+    def fake(*args, **kwargs):
+        if any("/ultralytics/" in frame.filename for frame in traceback.extract_stack()):
+            calls.append(f"{name}({str(args[0])[:60] if args else ''})")
+        if result is None:
+            raise OSError("network blocked by test")
+        return result
+    return fake
+
+socket.getaddrinfo = record(
+    "socket.getaddrinfo", [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.1", 0))]
+)
+socket.create_connection = record("socket.create_connection")
+urllib.request.urlopen = record("urllib.request.urlopen")
+requests.get = record("requests.get")
+requests.post = record("requests.post")
+requests.Session.request = record("requests.Session.request")
+
+from PIL import Image
+from trapdata.api.models.localization import APIAnyBugDetector_YOLO26s_Mixed_v2
+from trapdata.tests import TEST_IMAGES_BASE_PATH
+
+detector = APIAnyBugDetector_YOLO26s_Mixed_v2(source_images=[], single=True)
+image = sorted(pathlib.Path(TEST_IMAGES_BASE_PATH, "vermont").glob("*.jpg"))[0]
+detector.predict_batch([Image.open(image).convert("RGB")])
+print(json.dumps(calls))
+"""
+
+
+def test_yolo_detector_makes_no_network_calls(tmp_path):
+    """The service processes partner data and must not contact third parties.
+    Ultralytics checks whether the host is online when it is imported and
+    sends usage events on predict, unless it is configured not to.
+
+    The probe runs outside pytest, because Ultralytics does not send events
+    while it detects a test run, and with an empty Ultralytics settings
+    directory, so its default settings apply.
+    """
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in {"PYTEST_CURRENT_TEST", "YOLO_OFFLINE", "YOLO_AUTOINSTALL"}
+    }
+    env["YOLO_CONFIG_DIR"] = str(tmp_path)
+    result = subprocess.run(
+        [sys.executable, "-c", _NETWORK_PROBE],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=600,
+    )
+
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert json.loads(result.stdout.strip().splitlines()[-1]) == []
