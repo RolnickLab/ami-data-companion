@@ -193,46 +193,47 @@ class APIMothClassifier(
         detection whose box has zero width or height in pixels cannot be cropped;
         it is logged and left out of the returned list, so it is not returned as a
         bare box. Returns the detections it classified. The per-call state on
-        the classifier is cleared before returning, so a classifier loaded for a
-        whole job does not keep the last batch alive. Callers use the return
-        value and do not read ``results`` afterwards.
+        the classifier is cleared when the call ends, also when it raises, so a
+        classifier loaded for a whole job does not keep a batch alive. Callers
+        use the return value and do not read ``results`` afterwards.
         """
         self.reset(detections)
-        transforms = self.get_transforms()
+        try:
+            transforms = self.get_transforms()
 
-        crops = []
-        valid_indices = []
-        for idx, detection in enumerate(self.detections):
-            image_tensor = image_tensors[detection.source_image_id]
-            bbox = detection.bbox
-            y1, y2 = int(bbox.y1), int(bbox.y2)
-            x1, x2 = int(bbox.x1), int(bbox.x2)
-            if y1 >= y2 or x1 >= x2:
-                logger.warning(
-                    f"Skipping {self.get_key()} detection {idx} with invalid bbox: "
-                    f"({x1},{y1})->({x2},{y2})"
-                )
-                continue
-            crop = image_tensor[:, y1:y2, x1:x2]
-            crops.append(transforms(crop))
-            valid_indices.append(idx)
+            crops = []
+            valid_indices = []
+            for idx, detection in enumerate(self.detections):
+                image_tensor = image_tensors[detection.source_image_id]
+                bbox = detection.bbox
+                y1, y2 = int(bbox.y1), int(bbox.y2)
+                x1, x2 = int(bbox.x1), int(bbox.x2)
+                if y1 >= y2 or x1 >= x2:
+                    logger.warning(
+                        f"Skipping {self.get_key()} detection {idx} with invalid bbox: "
+                        f"({x1},{y1})->({x2},{y2})"
+                    )
+                    continue
+                crop = image_tensor[:, y1:y2, x1:x2]
+                crops.append(transforms(crop))
+                valid_indices.append(idx)
 
-        if crops:
-            batched_crops = torch.stack(crops)
-            predictions_batch = self.predict_batch(batched_crops)
-            predictions_batch = self.post_process_batch(predictions_batch)
-            for crop_i, idx in enumerate(valid_indices):
-                detection = self.detections[idx]
-                self.update_detection_classification(
-                    seconds_per_item=0,
-                    image_id=detection.source_image_id,
-                    detection_idx=idx,
-                    predictions=predictions_batch[crop_i],
-                )
+            if crops:
+                batched_crops = torch.stack(crops)
+                predictions_batch = self.predict_batch(batched_crops)
+                predictions_batch = self.post_process_batch(predictions_batch)
+                for crop_i, idx in enumerate(valid_indices):
+                    detection = self.detections[idx]
+                    self.update_detection_classification(
+                        seconds_per_item=0,
+                        image_id=detection.source_image_id,
+                        detection_idx=idx,
+                        predictions=predictions_batch[crop_i],
+                    )
 
-        classified_detections = [self.detections[idx] for idx in valid_indices]
-        self.reset([])
-        return classified_detections
+            return [self.detections[idx] for idx in valid_indices]
+        finally:
+            self.reset([])
 
     def run(self) -> list[DetectionResponse]:
         """Classify the detections, reading each crop's image by URL through this

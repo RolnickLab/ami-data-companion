@@ -425,6 +425,36 @@ def test_detect_returns_only_this_call_and_keeps_nothing():
     assert detector.results == []
 
 
+def test_algorithms_clear_their_batch_when_a_call_raises():
+    """A detector or classifier loaded for a whole job keeps none of a batch
+    whose ``detect`` or ``classify`` call raised partway."""
+
+    class FailingDetector(_StubDetector):
+        def save_results(self, *args, **kwargs):
+            super().save_results(*args, **kwargs)
+            raise RuntimeError("detector failed")
+
+    class FailingClassifier(_stub_terminal({"img0": "Species A"})):
+        def post_process_batch(self, batch_output):
+            raise RuntimeError("classifier failed")
+
+    detector = FailingDetector()
+    with pytest.raises(RuntimeError, match="detector failed"):
+        detector.detect(images=[torch.zeros(3, 16, 16)], image_ids=["img0"])
+    assert detector.results == []
+
+    classifier = FailingClassifier()
+    detections = _StubDetector().detect(
+        images=[torch.zeros(3, 16, 16)], image_ids=["img0"]
+    )
+    with pytest.raises(RuntimeError, match="classifier failed"):
+        classifier.classify(
+            detections=detections, image_tensors={"img0": torch.zeros(3, 16, 16)}
+        )
+    assert classifier.detections == []
+    assert classifier.results == []
+
+
 def test_worker_runner_keeps_no_batch_alive():
     """The worker's runner lives for a whole job. After a batch call returns and
     the caller drops its references, the batch's image tensor and detections are

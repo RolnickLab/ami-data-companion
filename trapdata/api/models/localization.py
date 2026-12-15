@@ -73,22 +73,24 @@ class APIObjectDetector(APIInferenceBaseClass):
 
         Each image is a CHW float tensor with values from 0 to 1, as
         ``torchvision.transforms.ToTensor`` produces, and ``image_ids[i]`` names
-        ``images[i]``. The per-call state on the detector is cleared before the
-        detections are returned, so a detector loaded for a whole job does not
-        keep the last batch alive. Callers use the return value and do not read
+        ``images[i]``. The per-call state on the detector is cleared when the
+        call ends, also when it raises, so a detector loaded for a whole job does
+        not keep a batch alive. Callers use the return value and do not read
         ``results`` afterwards.
         """
         self.results = []
-        batch_output = []
-        if len(images) > 0:
-            batch_output = self.predict_batch(images)
-        batch_output = list(self.post_process_batch(batch_output))
-        # TODO CGJS: Add seconds per item calculation for both detector and classifier
-        self.save_results(
-            item_ids=image_ids, batch_output=batch_output, seconds_per_item=0
-        )
-        detections, self.results = self.results, []
-        return detections
+        try:
+            batch_output = []
+            if len(images) > 0:
+                batch_output = self.predict_batch(images)
+            batch_output = list(self.post_process_batch(batch_output))
+            # TODO CGJS: Add seconds per item calculation for both detector and classifier
+            self.save_results(
+                item_ids=image_ids, batch_output=batch_output, seconds_per_item=0
+            )
+            return self.results
+        finally:
+            self.results = []
 
 
 class APIMothDetector(APIObjectDetector, MothObjectDetector_FasterRCNN_2023):
