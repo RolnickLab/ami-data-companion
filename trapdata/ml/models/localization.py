@@ -381,7 +381,9 @@ def _corners_to_yolo_detection(
     counts from the end, which gives an empty crop.
     """
     pts = np.asarray(corners, dtype=np.float32).reshape(-1, 2)
-    # Antenna matches detections by exact box, so boxes must be stable across runs.
+    # Antenna reuses a stored detection only when the box is exactly equal, so
+    # boxes are whole pixels and the same on every run. Matching by overlap in
+    # Antenna would remove this dependency. See RolnickLab/antenna#1614.
     x1, y1 = round(float(pts[:, 0].min())), round(float(pts[:, 1].min()))
     x2, y2 = round(float(pts[:, 0].max())), round(float(pts[:, 1].max()))
     if image_shape is not None:
