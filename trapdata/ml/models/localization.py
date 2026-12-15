@@ -1,5 +1,9 @@
+import dataclasses
+import hashlib
 import pathlib
 
+import cv2
+import numpy as np
 import torch
 import torchvision
 import torchvision.models.detection.anchor_utils
@@ -138,6 +142,10 @@ class LocalizationFilesystemDataset(torch.utils.data.Dataset):
 
 
 class ObjectDetector(InferenceBaseClass):
+    # True for detectors that run only behind the API and the Antenna worker, so
+    # the desktop app does not offer them (see trapdata.ml.models.object_detectors).
+    api_only = False
+
     title = "Unknown Object Detector"
     type = "object_detection"
     stage = 1
@@ -341,3 +349,234 @@ class MothObjectDetector_FasterRCNN_MobileNet_2023(ObjectDetector):
 
         bboxes = bboxes.cpu().numpy().astype(int).tolist()
         return bboxes
+
+
+@dataclasses.dataclass(frozen=True)
+class YoloDetection:
+    """One detection from an oriented-box (OBB) YOLO model.
+
+    ``x1, y1, x2, y2`` is the axis-aligned envelope of the rotated box, which is
+    what the classifiers crop. ``rotation`` is the box angle in degrees, in the
+    ``cv2.minAreaRect`` convention. ``score`` is the confidence, in [0, 1].
+    """
+
+    x1: float
+    y1: float
+    x2: float
+    y2: float
+    rotation: float
+    score: float
+
+
+def _corners_to_yolo_detection(
+    corners: np.ndarray,
+    score: float,
+    image_shape: tuple[int, int] | None = None,
+) -> YoloDetection:
+    """Convert the 4 corner points of a rotated box and its score to a detection.
+
+    When ``image_shape`` (height, width) is given, the envelope is clamped to the
+    image. An OBB model can place corners outside the image for an object at the
+    edge, and a negative coordinate used as a tensor index counts from the end,
+    which gives an empty crop.
+    """
+    pts = np.asarray(corners, dtype=np.float32).reshape(-1, 2)
+    x1, y1 = float(pts[:, 0].min()), float(pts[:, 1].min())
+    x2, y2 = float(pts[:, 0].max()), float(pts[:, 1].max())
+    if image_shape is not None:
+        h, w = image_shape
+        x1 = max(0.0, min(x1, float(w)))
+        x2 = max(0.0, min(x2, float(w)))
+        y1 = max(0.0, min(y1, float(h)))
+        y2 = max(0.0, min(y2, float(h)))
+    angle = float(cv2.minAreaRect(pts)[2])
+    return YoloDetection(x1=x1, y1=y1, x2=x2, y2=y2, rotation=angle, score=float(score))
+
+
+def _tensor_to_bgr_numpy(t: torch.Tensor) -> np.ndarray:
+    """Convert a (C, H, W) RGB float tensor in [0, 1] to an (H, W, C) BGR uint8
+    array. Ultralytics takes numpy input as BGR (the cv2.imread order its models
+    are trained on) and does not reorder it, so RGB input would shift the colours.
+    """
+    return (t.permute(1, 2, 0).cpu().numpy() * 255).astype(np.uint8)[..., ::-1]
+
+
+def _load_ultralytics_yolo(weights_path, expected_sha256: str):
+    """Load an ultralytics YOLO checkpoint after checking its SHA-256.
+
+    Ultralytics unpickles checkpoints, and unpickling can run code, so only a
+    file that matches the published weights is loaded.
+    """
+    from ultralytics import YOLO
+
+    digest = hashlib.sha256(pathlib.Path(weights_path).read_bytes()).hexdigest()
+    if digest != expected_sha256:
+        raise ValueError(
+            f"SHA-256 of {weights_path} is {digest}, expected {expected_sha256}. "
+            "Delete the file so it is downloaded again."
+        )
+    return YOLO(str(weights_path))
+
+
+class YoloOBBObjectDetector(ObjectDetector):
+    """Shared logic for Ultralytics YOLO models that predict oriented boxes (OBB).
+
+    A subclass sets the model settings: ``name``, ``weights_path``,
+    ``weights_sha256``, ``category_map``, ``imgsz`` and the thresholds.
+
+    These detectors are API-only. The desktop app reads images through a
+    database queue that collates tensors, and this class takes PIL images or
+    tensors and does not write detections to the desktop database.
+    """
+
+    api_only = True
+    weights_sha256: str = ""
+    category_map: dict[int, str] = {}
+    imgsz = 1600
+    bbox_score_threshold = 0.25
+    # IoU above which Ultralytics' NMS drops the lower-scoring of two boxes.
+    nms_iou_threshold = 0.7
+    box_detections_per_img = 300
+
+    def get_labels(self, labels_path) -> dict[int, str]:
+        # The base __init__ assigns the return value to self.category_map, so
+        # return the class-level map when no label file is configured.
+        if labels_path:
+            return super().get_labels(labels_path)
+        return type(self).category_map
+
+    def get_transforms(self):
+        # Ultralytics letterboxes and normalizes the image itself.
+        return lambda pil_image: pil_image
+
+    def get_model(self):
+        logger.debug(f"Loading YOLO weights: {self.weights}")
+        # Ultralytics places the model on a device per call (see predict_batch).
+        return _load_ultralytics_yolo(self.weights, self.weights_sha256)
+
+    def get_dataloader(self):
+        """Collate batches as lists, because PIL images cannot be stacked."""
+
+        def collate_as_lists(batch):
+            return [b[0] for b in batch], [b[1] for b in batch]
+
+        self.dataloader = torch.utils.data.DataLoader(
+            self.dataset,
+            num_workers=0 if self.single else self.num_workers,
+            persistent_workers=not self.single,
+            shuffle=False,
+            pin_memory=False,
+            batch_size=self.batch_size,
+            collate_fn=collate_as_lists,
+        )
+        return self.dataloader
+
+    def predict_batch(self, batch):
+        """Run the model on a batch and return one Ultralytics result per image.
+
+        The batch is a list of PIL images (the API dataset), or a (B, C, H, W)
+        tensor or list of (C, H, W) tensors in RGB [0, 1] (the Antenna worker's
+        dataset). Tensors are converted to BGR uint8 arrays, the input order
+        Ultralytics expects for numpy.
+
+        Each image size goes to Ultralytics as a separate call. Ultralytics pads
+        a batch of same-sized images to the smallest rectangle, but pads a batch
+        of mixed sizes to a full square, which finds fewer objects. One call per
+        size gives every image the result it would get on its own.
+        """
+        if isinstance(batch, torch.Tensor) or (
+            isinstance(batch, list) and batch and isinstance(batch[0], torch.Tensor)
+        ):
+            imgs = [_tensor_to_bgr_numpy(t) for t in batch]
+        else:
+            imgs = batch
+
+        indices_by_size: dict[tuple[int, ...], list[int]] = {}
+        for i, img in enumerate(imgs):
+            # numpy arrays have .shape (H, W, C); PIL images have .size (W, H).
+            size = img.shape[:2] if hasattr(img, "shape") else img.size
+            indices_by_size.setdefault(tuple(size), []).append(i)
+
+        results = [None] * len(imgs)
+        for indices in indices_by_size.values():
+            outputs = self.model.predict(
+                [imgs[i] for i in indices],
+                imgsz=self.imgsz,
+                conf=self.bbox_score_threshold,
+                iou=self.nms_iou_threshold,
+                max_det=self.box_detections_per_img,
+                device=self.device,
+                verbose=False,
+            )
+            for i, output in zip(indices, outputs):
+                results[i] = output
+        return results
+
+    def post_process_single(self, result) -> list[YoloDetection]:
+        """Turn one Ultralytics result into detections clamped to the image.
+
+        The classifiers read axis-aligned crops, so each rotated box becomes its
+        axis-aligned envelope, with the angle kept in ``rotation``. A box with
+        no area after clamping cannot be cropped, so it is dropped and logged.
+        The confidence threshold is already applied inside ``predict``.
+        """
+        if result.obb is None:
+            raise TypeError(
+                f"{self.name} returned no oriented boxes; "
+                "YoloOBBObjectDetector needs an OBB model."
+            )
+        corners_batch = result.obb.xyxyxyxy.cpu().numpy()  # (N, 4, 2)
+        scores = result.obb.conf.cpu().numpy()  # (N,)
+        image_shape = result.orig_shape  # (height, width)
+        detections = []
+        for corners, score in zip(corners_batch, scores):
+            det = _corners_to_yolo_detection(
+                corners, float(score), image_shape=image_shape
+            )
+            if det.x2 <= det.x1 or det.y2 <= det.y1:
+                logger.warning(
+                    f"Skipping {self.name} detection with no area after clamping "
+                    f"to image {image_shape}: x1={det.x1:.1f} y1={det.y1:.1f} "
+                    f"x2={det.x2:.1f} y2={det.y2:.1f}"
+                )
+                continue
+            detections.append(det)
+        return detections
+
+    def save_results(self, item_ids, batch_output, *args, **kwargs):
+        # The API wrapper saves the results; this class has no desktop database.
+        raise NotImplementedError(
+            f"{self.name} is API-only; use its API wrapper to save results."
+        )
+
+
+class AnyBugObjectDetector_YOLO26s_Mixed_v2(YoloOBBObjectDetector):
+    """Single-class "creature" detector for any insect, from Digital Naturalism
+    Laboratories' Mothbot project (Anybug-Mixed-v2-0).
+
+    A YOLO26s-OBB trained at 1600 px on a mix of moth-sheet, sticky-card and
+    natural or DSLR photos, so it is not limited to light-trap captures.
+
+    The weights are a copy of trained_models/Anybug-Mixed-v2-0.pt from
+    Digital-Naturalism-Laboratories/Mothbot_Process at commit 889da44
+    (same SHA-256 as weights_sha256).
+    """
+
+    name = "AnyBug Mixed v2.0 Detector"
+    weights_path = "anybug/detection/Anybug-Mixed-v2-0.pt"
+    weights_sha256 = "5e7926f081704dbdf19014bc4240e35e0bea1290c71f595fe4db39d1621db167"
+    description = (
+        "Single-class 'creature' detector for any insect, from Digital "
+        "Naturalism Laboratories' Mothbot project (Anybug-Mixed-v2-0). "
+        "YOLO26s-OBB trained at imgsz=1600 on moth-sheet, sticky-card and "
+        "natural photos, Oct 2026."
+    )
+    category_map = {0: "creature"}
+    imgsz = 1600
+    bbox_score_threshold = 0.25
+    # The checkpoint ships without a one-to-one head, so Ultralytics runs NMS.
+    # The Mothbot app's config for this model uses a much lower IoU (0.1); the
+    # Ultralytics default is kept until the two are compared on Antenna data.
+    nms_iou_threshold = 0.7
+    # Dense moth sheets can hold more than Ultralytics' default of 300 boxes.
+    box_detections_per_img = 5000
