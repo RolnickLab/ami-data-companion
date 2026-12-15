@@ -36,7 +36,8 @@ def _ultralytics_result(corners: list[np.ndarray], scores: list[float], shape):
 
 def test_rotated_box_becomes_its_axis_aligned_envelope():
     # A 10 x 4 rectangle centred at (50, 50), rotated 45 degrees. Its corners
-    # reach (5 + 2) / sqrt(2) = 4.9497 px from the centre along x and along y.
+    # reach (5 + 2) / sqrt(2) = 4.9497 px from the centre along x and along y,
+    # and the envelope is rounded to whole pixels.
     local = np.array([[-5, -2], [5, -2], [5, 2], [-5, 2]], dtype=np.float32)
     cos_a = sin_a = np.sqrt(0.5)
     rotate = np.array([[cos_a, -sin_a], [sin_a, cos_a]], dtype=np.float32)
@@ -44,10 +45,24 @@ def test_rotated_box_becomes_its_axis_aligned_envelope():
 
     det = _corners_to_yolo_detection(corners, score=0.77)
 
-    assert (det.x1, det.y1, det.x2, det.y2) == pytest.approx(
-        (45.0503, 45.0503, 54.9497, 54.9497), abs=1e-4
-    )
+    assert (det.x1, det.y1, det.x2, det.y2) == (45, 45, 55, 55)
+    assert all(type(v) is int for v in (det.x1, det.y1, det.x2, det.y2))
     assert det.score == pytest.approx(0.77)
+
+
+def test_the_same_box_is_reported_identically_on_a_re_run():
+    """Antenna reuses a stored detection only when its box is exactly equal, and
+    GPU output for the same box differs in the last decimals between runs."""
+    corners = np.array(
+        [[100.3, 200.7], [300.2, 200.7], [300.2, 400.6], [100.3, 400.6]],
+        dtype=np.float32,
+    )
+    first = _ultralytics_result([corners], [0.9], shape=(2464, 3280))
+    second = _ultralytics_result([corners + 1e-3], [0.9], shape=(2464, 3280))
+
+    detector = _detector_without_weights()
+
+    assert detector.post_process_single(first) == detector.post_process_single(second)
 
 
 @pytest.mark.parametrize(
@@ -55,18 +70,23 @@ def test_rotated_box_becomes_its_axis_aligned_envelope():
     [
         pytest.param(
             [[-50, -274], [3500, -274], [3500, 2600], [-50, 2600]],
-            [(0.0, 0.0, 3280.0, 2464.0)],
+            [(0, 0, 3280, 2464)],
             id="box past every edge is clamped to the image",
         ),
         pytest.param(
             [[1566, -274], [2793, -274], [2793, 936], [1566, 936]],
-            [(1566.0, 0.0, 2793.0, 936.0)],
+            [(1566, 0, 2793, 936)],
             id="box past the top edge keeps its other sides",
         ),
         pytest.param(
             [[0, 50], [1045, 50], [1045, 50], [0, 50]],
             [],
             id="box with no height is dropped",
+        ),
+        pytest.param(
+            [[100.2, 50], [100.4, 50], [100.4, 80], [100.2, 80]],
+            [],
+            id="box that rounds to no width is dropped",
         ),
     ],
 )

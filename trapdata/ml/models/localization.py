@@ -354,14 +354,15 @@ class MothObjectDetector_FasterRCNN_MobileNet_2023(ObjectDetector):
 class YoloDetection:
     """One detection from an oriented-box (OBB) YOLO model.
 
-    ``x1, y1, x2, y2`` is the axis-aligned envelope of the rotated box, which is
-    what the classifiers crop. ``score`` is the confidence, in [0, 1].
+    ``x1, y1, x2, y2`` is the axis-aligned envelope of the rotated box in whole
+    pixels, which is what the classifiers crop. ``score`` is the confidence, in
+    [0, 1].
     """
 
-    x1: float
-    y1: float
-    x2: float
-    y2: float
+    x1: int
+    y1: int
+    x2: int
+    y2: int
     score: float
 
 
@@ -372,20 +373,22 @@ def _corners_to_yolo_detection(
 ) -> YoloDetection:
     """Convert the 4 corner points of a rotated box and its score to a detection.
 
-    When ``image_shape`` (height, width) is given, the envelope is clamped to the
-    image. An OBB model can place corners outside the image for an object at the
-    edge, and a negative coordinate used as a tensor index counts from the end,
-    which gives an empty crop.
+    The envelope is rounded to the nearest whole pixel, like the boxes of every
+    other detector. When ``image_shape`` (height, width) is given, it is then
+    clamped to the image. An OBB model can place corners outside the image for
+    an object at the edge, and a negative coordinate used as a tensor index
+    counts from the end, which gives an empty crop.
     """
     pts = np.asarray(corners, dtype=np.float32).reshape(-1, 2)
-    x1, y1 = float(pts[:, 0].min()), float(pts[:, 1].min())
-    x2, y2 = float(pts[:, 0].max()), float(pts[:, 1].max())
+    # Antenna matches detections by exact box, so boxes must be stable across runs.
+    x1, y1 = round(float(pts[:, 0].min())), round(float(pts[:, 1].min()))
+    x2, y2 = round(float(pts[:, 0].max())), round(float(pts[:, 1].max()))
     if image_shape is not None:
         h, w = image_shape
-        x1 = max(0.0, min(x1, float(w)))
-        x2 = max(0.0, min(x2, float(w)))
-        y1 = max(0.0, min(y1, float(h)))
-        y2 = max(0.0, min(y2, float(h)))
+        x1 = max(0, min(x1, int(w)))
+        x2 = max(0, min(x2, int(w)))
+        y1 = max(0, min(y1, int(h)))
+        y2 = max(0, min(y2, int(h)))
     return YoloDetection(x1=x1, y1=y1, x2=x2, y2=y2, score=float(score))
 
 

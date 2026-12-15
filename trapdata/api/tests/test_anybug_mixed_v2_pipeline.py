@@ -27,9 +27,6 @@ from trapdata.api.tests.utils import get_test_images, patch_antenna_api_requests
 from trapdata.tests import TEST_IMAGES_BASE_PATH
 
 SLUG = "anybug_mixed_v2_insect_orders_2025"
-# The two paths give identical boxes on the same device. The tolerance only
-# absorbs floating-point noise between two separate GPU runs.
-BOX_TOLERANCE_PX = 0.01
 
 
 def _boxes_and_orders(
@@ -88,12 +85,6 @@ class TestAnyBugMixedV2Pipeline(TestCase):
         from_worker = _boxes_and_orders(posted.result.detections)
 
         self.assertTrue(from_process, "the test image should hold insects")
-        self.assertEqual(len(from_worker), len(from_process))
-        for (worker_box, worker_order), (process_box, process_order) in zip(
-            from_worker, from_process
-        ):
-            for worker_edge, process_edge in zip(worker_box, process_box):
-                self.assertAlmostEqual(
-                    worker_edge, process_edge, delta=BOX_TOLERANCE_PX
-                )
-            self.assertEqual(worker_order, process_order)
+        # Antenna matches detections by exact box, so the two paths must agree
+        # exactly.
+        self.assertEqual(from_worker, from_process)
