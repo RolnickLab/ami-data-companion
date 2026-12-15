@@ -1,17 +1,15 @@
 """
-Which pipelines this service offers and how one runs.
-
-A pipeline is a detector, optional gate classifiers and a terminal classifier. Both
-the API server and the Antenna worker run pipelines through the functions here. This
-module is separate from schemas.py because the model classes import schemas.py.
+Which pipelines this service offers and how one runs. The API server and the Antenna
+worker both run pipelines through the functions here.
 """
 
-import dataclasses
 import typing
 from collections.abc import Callable
 
 from ..common.logs import logger
+from ..ml.models.base import InferenceBaseClass
 from ..ml.models.localization import ObjectDetector
+from ..ml.pipeline_definition import IntermediateStage, PipelineDefinition
 from ..ml.utils import resolve_model_url
 from . import settings
 from .models.classification import (
@@ -36,99 +34,6 @@ from .schemas import (
     PipelineConfigResponse,
     SourceImage,
 )
-
-
-def _require_detector_class(obj: object, where: str) -> None:
-    """Raise TypeError unless ``obj`` subclasses both APIObjectDetector (the API
-    request plumbing) and an ML-layer ObjectDetector (the inference)."""
-    if not (
-        isinstance(obj, type)
-        and issubclass(obj, APIObjectDetector)
-        and issubclass(obj, ObjectDetector)
-    ):
-        raise TypeError(
-            f"{where} must be a detector class that subclasses APIObjectDetector "
-            f"and an ObjectDetector, like APIMothDetector; got {obj!r}"
-        )
-
-
-def _require_classifier_class(obj: object, where: str) -> None:
-    """Raise TypeError unless ``obj`` is a subclass of APIMothClassifier, the base
-    class of every API classifier."""
-    if not (isinstance(obj, type) and issubclass(obj, APIMothClassifier)):
-        raise TypeError(
-            f"{where} must be a classifier class that subclasses "
-            f"APIMothClassifier; got {obj!r}"
-        )
-
-
-@dataclasses.dataclass(frozen=True)
-class IntermediateStage:
-    """A classifier that gates detections between the detector and the terminal
-    classifier.
-
-    Detections whose top label from this classifier is in ``pass_labels`` go on
-    to the next stage. The rest are returned with this classifier's label marked
-    non-terminal, which is how the binary moth filter reports non-moth
-    detections.
-    """
-
-    classifier: type[APIMothClassifier]
-    pass_labels: tuple[str, ...]
-
-    def __post_init__(self) -> None:
-        _require_classifier_class(self.classifier, "IntermediateStage.classifier")
-        if (
-            not isinstance(self.pass_labels, tuple)
-            or not self.pass_labels
-            or not all(isinstance(label, str) for label in self.pass_labels)
-        ):
-            raise TypeError(
-                "IntermediateStage.pass_labels must be a non-empty tuple of label "
-                f"strings, got {self.pass_labels!r}"
-            )
-
-
-@dataclasses.dataclass(frozen=True)
-class PipelineDefinition:
-    """The stages of one pipeline: a detector, zero or more intermediate gate
-    classifiers, then a terminal classifier. It decides both how a pipeline
-    slug is processed and how it is advertised in /info.
-
-    The shape is validated on construction, so a wrong registry entry fails at
-    import time rather than on the first request. Each classifier class may
-    appear only once in a pipeline, because the worker keeps one loaded model
-    per classifier class.
-
-    ``name`` and ``description`` are what the platform shows an operator choosing
-    a pipeline. When unset, the terminal classifier's are used, so set them
-    whenever two pipelines share a terminal classifier.
-    """
-
-    detector: type[APIObjectDetector]
-    terminal: type[APIMothClassifier]
-    intermediates: tuple[IntermediateStage, ...] = ()
-    name: str | None = None
-    description: str | None = None
-
-    def __post_init__(self) -> None:
-        _require_detector_class(self.detector, "PipelineDefinition.detector")
-        _require_classifier_class(self.terminal, "PipelineDefinition.terminal")
-        if not isinstance(self.intermediates, tuple) or not all(
-            isinstance(stage, IntermediateStage) for stage in self.intermediates
-        ):
-            raise TypeError(
-                "PipelineDefinition.intermediates must be a tuple of "
-                f"IntermediateStage, got {self.intermediates!r}"
-            )
-        classifiers = [stage.classifier for stage in self.intermediates]
-        classifiers.append(self.terminal)
-        if len(set(classifiers)) != len(classifiers):
-            raise ValueError(
-                "A classifier class may appear only once in a pipeline, got "
-                f"{[c.__name__ for c in classifiers]}"
-            )
-
 
 # The binary moth/non-moth filter used by every species pipeline: only "moth"
 # detections proceed; everything else is returned tagged non-moth.
@@ -168,6 +73,31 @@ PIPELINE_CHOICES: dict[str, PipelineDefinition] = {
     "moth_binary": PipelineDefinition(APIMothDetector, MothClassifierBinary),
     "insect_orders_2025": PipelineDefinition(APIMothDetector, InsectOrderClassifier),
 }
+
+
+def _require_api_stage_classes(slug: str, pipeline: PipelineDefinition) -> None:
+    """Raise TypeError unless every stage of a registry entry is an API wrapper
+    class, because the stage engine and the /info builders use their API members.
+    """
+    detector = pipeline.detector
+    if not (
+        issubclass(detector, APIObjectDetector) and issubclass(detector, ObjectDetector)
+    ):
+        raise TypeError(
+            f"Pipeline {slug!r}: the detector must subclass APIObjectDetector and an "
+            f"ObjectDetector, like APIMothDetector; got {detector!r}"
+        )
+    classifiers = [stage.classifier for stage in pipeline.intermediates]
+    for classifier in [*classifiers, pipeline.terminal]:
+        if not issubclass(classifier, APIMothClassifier):
+            raise TypeError(
+                f"Pipeline {slug!r}: every classifier must subclass "
+                f"APIMothClassifier; got {classifier!r}"
+            )
+
+
+for _slug, _pipeline in PIPELINE_CHOICES.items():
+    _require_api_stage_classes(_slug, _pipeline)
 
 
 def parse_pipeline_setting(value: str) -> list[str]:
@@ -279,14 +209,16 @@ def make_pipeline_config_response(
     """
     algorithms = []
 
-    detector = pipeline.detector(source_images=[])
+    detector: APIObjectDetector = pipeline.detector(source_images=[])
     algorithms.append(make_algorithm_config_response(detector))
 
     for stage in pipeline.intermediates:
-        gate = stage.classifier(source_images=[], detections=[], terminal=False)
+        gate: APIMothClassifier = stage.classifier(
+            source_images=[], detections=[], terminal=False
+        )
         algorithms.append(make_algorithm_config_response(gate))
 
-    classifier = pipeline.terminal(
+    classifier: APIMothClassifier = pipeline.terminal(
         source_images=[],
         detections=[],
         batch_size=settings.classification_batch_size,
@@ -313,7 +245,7 @@ def make_pipeline_config_response(
 # and reads crops from image URLs; the worker reuses a preloaded model and
 # slices crops from image tensors already in memory.
 StageRunner = Callable[
-    [type[APIMothClassifier], list[DetectionResponse], bool, dict[str, typing.Any]],
+    [type[InferenceBaseClass], list[DetectionResponse], bool, dict[str, typing.Any]],
     APIMothClassifier,
 ]
 
@@ -332,13 +264,13 @@ def stage_options(
     return {}
 
 
-def _make_default_stage_runner(source_images: list[SourceImage]) -> StageRunner:
+def make_url_stage_runner(source_images: list[SourceImage]) -> StageRunner:
     """The /process stage runner: construct each stage fresh, with its options as
     keyword arguments, and run it through its own URL-reading dataset.
     """
 
     def run_stage(
-        classifier_class: type[APIMothClassifier],
+        classifier_class: type[InferenceBaseClass],
         detections: list[DetectionResponse],
         terminal: bool,
         options: dict[str, typing.Any],
@@ -354,7 +286,7 @@ def _make_default_stage_runner(source_images: list[SourceImage]) -> StageRunner:
             "terminal": terminal,
             **options,
         }
-        stage = classifier_class(**kwargs)
+        stage: APIMothClassifier = classifier_class(**kwargs)
         stage.run()
         return stage
 
@@ -455,7 +387,7 @@ def run_detector(
     This is the only detector call on the /process path. ``algorithms_used`` is
     filled in place.
     """
-    detector = pipeline.detector(
+    detector: APIObjectDetector = pipeline.detector(
         source_images=source_images,
         batch_size=settings.localization_batch_size,
         num_workers=settings.num_workers,

@@ -19,7 +19,6 @@ from trapdata.api.models.classification import APIMothClassifier
 from trapdata.api.models.localization import APIObjectDetector
 from trapdata.api.pipelines import (
     PIPELINE_CHOICES,
-    PipelineDefinition,
     StageRunner,
     run_classification_stages,
 )
@@ -31,6 +30,8 @@ from trapdata.api.schemas import (
 )
 from trapdata.common.logs import logger
 from trapdata.common.utils import log_time
+from trapdata.ml.models.base import InferenceBaseClass
+from trapdata.ml.pipeline_definition import PipelineDefinition
 from trapdata.settings import Settings, read_settings
 
 MAX_PENDING_POSTS = 5  # Maximum number of concurrent result posts before blocking
@@ -138,7 +139,7 @@ def _worker_loop(gpu_id: int, pipelines: list[str]):
 
 def _build_stage_models(
     pipeline_def: PipelineDefinition,
-) -> dict[type[APIMothClassifier], APIMothClassifier]:
+) -> dict[type[InferenceBaseClass], APIMothClassifier]:
     """Instantiate every classification stage of ``pipeline_def`` once so the
     per-batch loop reuses the loaded weights instead of reloading a model for
     each batch. Intermediate gates are built non-terminal and the terminal
@@ -147,7 +148,7 @@ def _build_stage_models(
     Keyed by classifier class, which PipelineDefinition keeps unique within a
     pipeline.
     """
-    stage_models: dict[type[APIMothClassifier], APIMothClassifier] = {}
+    stage_models: dict[type[InferenceBaseClass], APIMothClassifier] = {}
     for stage in pipeline_def.intermediates:
         stage_models[stage.classifier] = stage.classifier(
             source_images=[], detections=[], terminal=False
@@ -212,8 +213,8 @@ def _classify_detections_from_tensors(
     return stage
 
 
-def _make_tensor_stage_runner(
-    stage_models: dict[type[APIMothClassifier], APIMothClassifier],
+def make_tensor_stage_runner(
+    stage_models: dict[type[InferenceBaseClass], APIMothClassifier],
     image_tensors: dict[str, torch.Tensor],
 ) -> StageRunner:
     """The worker's stage runner: reuse the preloaded model for each stage and
@@ -221,7 +222,7 @@ def _make_tensor_stage_runner(
     """
 
     def run_stage(
-        classifier_class: type[APIMothClassifier],
+        classifier_class: type[InferenceBaseClass],
         detections: list[DetectionResponse],
         terminal: bool,
         options: dict[str, typing.Any],
@@ -268,7 +269,7 @@ def _process_batch(
     batch: dict,
     batch_num: int,
     detector: APIObjectDetector,
-    stage_models: dict[type[APIMothClassifier], APIMothClassifier],
+    stage_models: dict[type[InferenceBaseClass], APIMothClassifier],
     pipeline_def: PipelineDefinition,
     pipeline: str,
 ) -> tuple[int, int, list[AntennaTaskResult], float, float]:
@@ -329,7 +330,7 @@ def _process_batch(
             pipeline=pipeline_def,
             detector_results=detector_results,
             config=PipelineConfigRequest(),
-            run_stage=_make_tensor_stage_runner(stage_models, image_tensors),
+            run_stage=make_tensor_stage_runner(stage_models, image_tensors),
         )
         classify_time = (datetime.datetime.now() - classify_start).total_seconds()
 
@@ -426,7 +427,7 @@ def _process_job(
         settings=settings,
     )
     detector: APIObjectDetector | None = None
-    stage_models: dict[type[APIMothClassifier], APIMothClassifier] = {}
+    stage_models: dict[type[InferenceBaseClass], APIMothClassifier] = {}
 
     # Every stage (detector, gate(s), terminal) comes from the pipeline's
     # definition and runs through the shared stage engine, so the worker has no

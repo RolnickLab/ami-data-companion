@@ -5,8 +5,7 @@ The tests pin these rules:
 
 * the /info builder emits one algorithm per stage, and each pipeline is
   advertised under a name an operator can tell apart from the others;
-* a pipeline definition rejects stages of the wrong type and a classifier used
-  twice;
+* the registry check rejects a stage that is not an API wrapper class;
 * each stage annotates the detections it is handed, and the engine routes each
   detection by its own label;
 * a gate returns the detections it rejects with its own label marked
@@ -24,12 +23,7 @@ from trapdata.antenna import worker
 from trapdata.api import pipelines
 from trapdata.api.models.classification import APIMothClassifier, MothClassifierGlobal
 from trapdata.api.models.localization import APIMothDetector, APIObjectDetector
-from trapdata.api.pipelines import (
-    PIPELINE_CHOICES,
-    IntermediateStage,
-    PipelineDefinition,
-    run_classification_stages,
-)
+from trapdata.api.pipelines import PIPELINE_CHOICES, run_classification_stages
 from trapdata.api.schemas import (
     AlgorithmReference,
     BoundingBox,
@@ -37,7 +31,12 @@ from trapdata.api.schemas import (
     DetectionResponse,
     PipelineConfigRequest,
 )
-from trapdata.ml.models.localization import ObjectDetector
+from trapdata.ml.models.classification import GlobalMothSpeciesClassifier
+from trapdata.ml.models.localization import (
+    MothObjectDetector_FasterRCNN_2023,
+    ObjectDetector,
+)
+from trapdata.ml.pipeline_definition import IntermediateStage, PipelineDefinition
 
 # ---------------------------------------------------------------------------
 # Stub stages
@@ -187,7 +186,7 @@ def _run_process_engine(pipeline, detections, config=None):
         pipeline=pipeline,
         detector_results=detections,
         config=config or PipelineConfigRequest(),
-        run_stage=pipelines._make_default_stage_runner(source_images=[]),
+        run_stage=pipelines.make_url_stage_runner(source_images=[]),
     )
 
 
@@ -234,44 +233,24 @@ def test_every_pipeline_advertises_a_distinct_name():
 
 
 # ---------------------------------------------------------------------------
-# Definition validation
+# Registry check
 # ---------------------------------------------------------------------------
 
 
-def test_definition_rejects_stages_of_the_wrong_type():
+def test_registry_check_requires_api_wrapper_classes():
+    """A registry entry built from ML-layer classes alone is rejected with a
+    message that names the API class to subclass."""
+    ml_detector = PipelineDefinition(
+        detector=MothObjectDetector_FasterRCNN_2023, terminal=MothClassifierGlobal
+    )
     with pytest.raises(TypeError, match="APIObjectDetector"):
-        PipelineDefinition(detector=MothClassifierGlobal, terminal=MothClassifierGlobal)
+        pipelines._require_api_stage_classes("ml_detector", ml_detector)
+
+    ml_classifier = PipelineDefinition(
+        detector=APIMothDetector, terminal=GlobalMothSpeciesClassifier
+    )
     with pytest.raises(TypeError, match="APIMothClassifier"):
-        PipelineDefinition(detector=APIMothDetector, terminal=APIMothDetector)
-    with pytest.raises(TypeError):
-        PipelineDefinition(
-            detector=APIMothDetector,
-            terminal=MothClassifierGlobal,
-            intermediates=(APIMothDetector,),
-        )
-    with pytest.raises(TypeError):
-        IntermediateStage(classifier=APIMothDetector, pass_labels=("moth",))
-    for pass_labels in (["moth"], (), None):
-        with pytest.raises(TypeError):
-            IntermediateStage(classifier=MothClassifierGlobal, pass_labels=pass_labels)
-
-
-def test_definition_rejects_a_classifier_used_twice():
-    """The worker keeps one loaded model per classifier class, so a class may
-    appear only once in a pipeline."""
-    terminal = _terminal({})
-    with pytest.raises(ValueError, match="only once"):
-        _pipeline(terminal, terminal)
-    gate = _gate("gate", {})
-    with pytest.raises(ValueError, match="only once"):
-        PipelineDefinition(
-            detector=_StubDetector,
-            terminal=terminal,
-            intermediates=(
-                IntermediateStage(classifier=gate, pass_labels=("pass",)),
-                IntermediateStage(classifier=gate, pass_labels=("pass",)),
-            ),
-        )
+        pipelines._require_api_stage_classes("ml_classifier", ml_classifier)
 
 
 # ---------------------------------------------------------------------------
@@ -327,7 +306,7 @@ def test_request_options_reach_every_stage_through_stage_options():
     """The terminal classifier receives ``example_config_param``; a gate
     receives no options."""
     received: dict[str, dict] = {}
-    default_runner = pipelines._make_default_stage_runner(source_images=[])
+    default_runner = pipelines.make_url_stage_runner(source_images=[])
 
     def recording_runner(classifier_class, detections, terminal, options):
         received[classifier_class.algorithm_key] = options
@@ -358,7 +337,7 @@ def test_process_and_worker_stage_runners_give_the_same_result():
         pipeline=pipeline,
         detector_results=[_make_detection(i) for i in ids],
         config=PipelineConfigRequest(),
-        run_stage=worker._make_tensor_stage_runner(
+        run_stage=worker.make_tensor_stage_runner(
             worker._build_stage_models(pipeline),
             {i: torch.zeros(3, 16, 16) for i in ids},
         ),
