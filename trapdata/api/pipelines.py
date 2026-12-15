@@ -34,6 +34,11 @@ from .schemas import (
     SourceImage,
 )
 
+# ---------------------------------------------------------------------------
+# Registry: the pipelines this service can offer
+# ---------------------------------------------------------------------------
+
+
 MOTH_DETECTOR = PipelineStage(APIMothDetector)
 
 # The binary moth/non-moth filter used by every species pipeline: only "moth"
@@ -98,6 +103,11 @@ for _pipeline_slug, _pipeline_definition in PIPELINE_CHOICES.items():
     )
 
 
+# ---------------------------------------------------------------------------
+# Selection: the pipelines a deployment offers
+# ---------------------------------------------------------------------------
+
+
 def parse_pipeline_setting(value: str) -> list[str]:
     """Split the AMI_PIPELINES setting, a comma-separated list of slugs, into slugs."""
     return [slug.strip() for slug in value.split(",") if slug.strip()]
@@ -131,17 +141,9 @@ def select_pipelines(
     return {slug: PIPELINE_CHOICES[slug] for slug in slugs}
 
 
-def top_label_for_algorithm(
-    detection: DetectionResponse, algorithm_key: str
-) -> str | None:
-    """Return the top predicted label assigned to ``detection`` by the algorithm
-    with ``algorithm_key``, or ``None`` if that algorithm did not classify it.
-    Used by the filters to decide which detections go on.
-    """
-    for classification in detection.classifications:
-        if classification.algorithm.key == algorithm_key:
-            return classification.classification
-    return None
+# ---------------------------------------------------------------------------
+# /info: describing the offered pipelines
+# ---------------------------------------------------------------------------
 
 
 def make_category_map_response(
@@ -209,6 +211,41 @@ def make_pipeline_config_response(
     )
 
 
+def initialize_service_info(
+    pipelines: list[str] | None = None,
+) -> ProcessingServiceInfoResponse:
+    """
+    Describe the pipelines this service offers, for the /info endpoint and for
+    registering the pipelines with Antenna.
+
+    Describing a pipeline loads its models into memory, so only the pipelines chosen
+    by select_pipelines are included.
+    """
+    pipeline_configs = [
+        make_pipeline_config_response(
+            pipeline_definition=pipeline_definition, slug=slug
+        )
+        for slug, pipeline_definition in select_pipelines(pipelines).items()
+    ]
+
+    _info = ProcessingServiceInfoResponse(
+        name="Antenna Inference API",
+        description=(
+            "The primary endpoint for processing images for the Antenna platform. "
+            "This API provides access to multiple detection and classification "
+            "algorithms by multiple labs for processing images of moths."
+        ),
+        pipelines=pipeline_configs,
+        # algorithms=list(algorithm_choices.values()),
+    )
+    return _info
+
+
+# ---------------------------------------------------------------------------
+# Running the pipeline stages after the detector
+# ---------------------------------------------------------------------------
+
+
 class PipelineStageRunner(typing.Protocol):
     """A function that runs one pipeline stage's algorithm on the given detections.
 
@@ -242,33 +279,17 @@ def pipeline_stage_options(
     return options
 
 
-def make_pipeline_stage_runner_from_urls(
-    source_images: list[SourceImage],
-) -> PipelineStageRunner:
-    """Return the function that runs one pipeline stage on the /process path. It
-    constructs the algorithm with its options as keyword arguments and reads each
-    crop's image from its URL.
+def top_label_for_algorithm(
+    detection: DetectionResponse, algorithm_key: str
+) -> str | None:
+    """Return the top predicted label assigned to ``detection`` by the algorithm
+    with ``algorithm_key``, or ``None`` if that algorithm did not classify it.
+    Used by the filters to decide which detections go on.
     """
-
-    def run_pipeline_stage(
-        *,
-        algorithm_class: type[InferenceBaseClass],
-        detections: list[DetectionResponse],
-        options: dict[str, typing.Any],
-    ) -> list[DetectionResponse]:
-        algorithm: APIMothClassifier = algorithm_class(
-            source_images=source_images,
-            detections=detections,
-            batch_size=settings.classification_batch_size,
-            num_workers=settings.num_workers,
-            # single=True if len(detections) == 1 else False,
-            # @TODO solve issues with reading images in multiprocessing
-            single=True,
-            **options,
-        )
-        return algorithm.run()
-
-    return run_pipeline_stage
+    for classification in detection.classifications:
+        if classification.algorithm.key == algorithm_key:
+            return classification.classification
+    return None
 
 
 def run_pipeline_stages(
@@ -346,6 +367,40 @@ def run_pipeline_stages(
     return detections_to_return
 
 
+# ---------------------------------------------------------------------------
+# The /process path: images read from URLs
+# ---------------------------------------------------------------------------
+
+
+def make_pipeline_stage_runner_from_urls(
+    source_images: list[SourceImage],
+) -> PipelineStageRunner:
+    """Return the function that runs one pipeline stage on the /process path. It
+    constructs the algorithm with its options as keyword arguments and reads each
+    crop's image from its URL.
+    """
+
+    def run_pipeline_stage(
+        *,
+        algorithm_class: type[InferenceBaseClass],
+        detections: list[DetectionResponse],
+        options: dict[str, typing.Any],
+    ) -> list[DetectionResponse]:
+        algorithm: APIMothClassifier = algorithm_class(
+            source_images=source_images,
+            detections=detections,
+            batch_size=settings.classification_batch_size,
+            num_workers=settings.num_workers,
+            # single=True if len(detections) == 1 else False,
+            # @TODO solve issues with reading images in multiprocessing
+            single=True,
+            **options,
+        )
+        return algorithm.run()
+
+    return run_pipeline_stage
+
+
 def detect_from_urls(
     pipeline_definition: PipelineDefinition,
     source_images: list[SourceImage],
@@ -361,33 +416,3 @@ def detect_from_urls(
         single=True,  # @TODO solve issues with reading images in multiprocessing
     )
     return detector.run()
-
-
-def initialize_service_info(
-    pipelines: list[str] | None = None,
-) -> ProcessingServiceInfoResponse:
-    """
-    Describe the pipelines this service offers, for the /info endpoint and for
-    registering the pipelines with Antenna.
-
-    Describing a pipeline loads its models into memory, so only the pipelines chosen
-    by select_pipelines are included.
-    """
-    pipeline_configs = [
-        make_pipeline_config_response(
-            pipeline_definition=pipeline_definition, slug=slug
-        )
-        for slug, pipeline_definition in select_pipelines(pipelines).items()
-    ]
-
-    _info = ProcessingServiceInfoResponse(
-        name="Antenna Inference API",
-        description=(
-            "The primary endpoint for processing images for the Antenna platform. "
-            "This API provides access to multiple detection and classification "
-            "algorithms by multiple labs for processing images of moths."
-        ),
-        pipelines=pipeline_configs,
-        # algorithms=list(algorithm_choices.values()),
-    )
-    return _info
