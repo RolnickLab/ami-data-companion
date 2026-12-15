@@ -481,6 +481,23 @@ def test_worker_runner_keeps_no_batch_alive():
         pipeline_stage_runner.last_images = []
 
 
+def test_worker_runner_rejects_repeated_image_ids():
+    """A batch whose image ids repeat is rejected, naming the id, instead of
+    silently processing only one of the images that share it."""
+    pipeline_stage_runner = worker.AntennaWorkerPipelineStageRunner(
+        pipeline_definition=_stub_pipeline_definition(
+            _stub_filter("filter", {"img0": "pass"}),
+            _stub_terminal({"img0": "Species A"}),
+        ),
+        pipeline_slug="stub",
+    )
+    with pytest.raises(ValueError, match=r"repeated ids: \['img0'\]"):
+        pipeline_stage_runner.run_batch(
+            images=[torch.zeros(3, 16, 16) for _ in range(3)],
+            image_ids=["img0", "img1", "img0"],
+        )
+
+
 def test_worker_runner_usage_example():
     """The usage example in the worker runner's docstring runs as written, with
     a stub pipeline in place of a registry entry."""

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime
 import time
+from collections import Counter
 from collections.abc import Callable
 
 import numpy as np
@@ -191,7 +192,17 @@ class AntennaWorkerPipelineStageRunner(PipelineStageRunner):
     ) -> list[DetectionResponse]:
         """Run every pipeline stage on one batch of images and return the
         detections to report. Each image is a CHW float tensor with values from 0
-        to 1, and ``image_ids[i]`` names ``images[i]``."""
+        to 1, and ``image_ids[i]`` names ``images[i]``. Image ids must be
+        unique, because the images are keyed by id and a repeated id would
+        silently drop an image; a repeated id raises ValueError."""
+        duplicate_image_ids = [
+            image_id for image_id, count in Counter(image_ids).items() if count > 1
+        ]
+        if duplicate_image_ids:
+            raise ValueError(
+                f"Each image in a batch needs its own id; repeated ids: "
+                f"{duplicate_image_ids}"
+            )
         self.n_items = 0
         self.detect_seconds = 0.0
         self.classify_seconds = 0.0
