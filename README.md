@@ -269,6 +269,12 @@ PIPELINE_CHOICES = {
 
 `name` and `description` are what an operator sees when choosing a pipeline. Set them when the new pipeline uses the same terminal classifier as another pipeline, so the two can be told apart. `AMI_PIPELINES`, described above, selects which pipelines a deployment offers.
 
+To add a detector:
+
+1. Subclass `ObjectDetector` in `trapdata/ml/models/localization.py` with the model's weights, thresholds and post-processing. Set `api_only = True` if the desktop app cannot run it.
+2. Add an API class in `trapdata/api/models/localization.py` that lists `APIObjectDetector` first and the new class second, and implements `save_results` for its output. The inherited `detect()` and `run()` then work on both the worker and the `/process` paths.
+3. Add a `PipelineStage` constant for it next to `MOTH_DETECTOR` in `trapdata/api/pipelines.py`, and use that constant in new `PIPELINE_CHOICES` entries.
+
 ## Running the Antenna Worker
 
 The worker polls the Antenna platform API for queued image processing jobs, downloads images, runs detection and classification, and posts results back to Antenna.
