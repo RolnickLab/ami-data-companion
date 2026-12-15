@@ -34,6 +34,8 @@ Optionally test the installation with the following command
 ami test pipeline
 ```
 
+Servers that run the YOLO detectors should install with `uv` (see below). The lock file keeps only the headless build of OpenCV. A plain `pip install` also installs the GUI build of OpenCV, which can fail to import on a machine without display libraries.
+
 ## Installation (for developers)
 
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/) then clone and sync:

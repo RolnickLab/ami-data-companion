@@ -3,8 +3,8 @@
 The AnyBug Mixed v2 oriented-box detector feeds the insect order classifier.
 One test image goes through the API's /process endpoint, which reads it as a
 PIL image, and through the Antenna worker, which reads it as a tensor, against
-a local fake of the Antenna API. Both paths must find the same boxes and give
-them the same orders. The first run downloads the detector weights (about
+a local fake of the Antenna API. Both paths must find exactly the same
+whole-pixel boxes and give them the same orders. The first run downloads the detector weights (about
 22 MB) and the order classifier weights, then caches them.
 """
 
