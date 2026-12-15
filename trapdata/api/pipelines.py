@@ -362,9 +362,10 @@ class PipelineStageRunner:
                 continue
             if pipeline_stage.pass_labels is None:
                 logger.info(
-                    f"{log_prefix}, {algorithm_key}: classified and passed on "
+                    f"{log_prefix}, {algorithm_key}: classified "
                     f"{len(processed_detections)} of "
-                    f"{len(detections_for_next_pipeline_stage)} detections"
+                    f"{len(detections_for_next_pipeline_stage)} detections "
+                    "it received"
                 )
                 detections_for_next_pipeline_stage = processed_detections
                 continue
