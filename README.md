@@ -244,10 +244,10 @@ A pipeline is a list of steps, called pipeline stages, that the API server and t
 A pipeline has three kinds of pipeline stage, in this order:
 
 1. The detector, which finds the insects in each image. Every pipeline has exactly one, and it comes first.
-2. Zero or more filters. A filter is a classifier with `pass_labels`. Detections whose top label from the filter is one of the pass labels go on to the next pipeline stage. The other detections are returned with the filter's label.
+2. Zero or more filters. A filter is a classifier with `pass_labels`. Detections whose top label from the filter is one of the pass labels go on to the next pipeline stage. The other detections are returned with the filter's label, marked non-terminal.
 3. The terminal classifier, which comes last and gives the detections that reach it their final label. It is marked `terminal=True`.
 
-An algorithm may appear only once in a pipeline. A pipeline that breaks a rule fails with an error that names the rule when the service starts.
+An algorithm, identified by its key, may appear only once in a pipeline, because each detection keeps one label per algorithm key. The detector must subclass `APIObjectDetector` and every classifier must subclass `APIMothClassifier`. A pipeline that breaks a rule raises an error that names the rule when `trapdata/api/pipelines.py` is imported, so the service does not start.
 
 To add a pipeline from existing algorithms, add an entry to `PIPELINE_CHOICES`. This example detects insects, keeps the moths, and classifies them with the global species model:
 

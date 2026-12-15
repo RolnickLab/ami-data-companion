@@ -248,9 +248,11 @@ def _process_batch(
     """Process a single batch of images through the pipeline stages that
     ``pipeline_stage_runner`` runs, the same loop the /process path uses.
 
-    All large intermediates (image_tensors, crops, batched_crops, image_detections)
-    are local to this function and freed by Python's reference counting when it
-    returns, preventing memory accumulation across batches.
+    The batch's images and detections are held only in local variables here, in
+    the runner's ``run_batch`` and in each algorithm's ``detect`` or
+    ``classify`` call, which clears its per-call state when it ends. They are
+    freed when this function returns, so memory does not grow from batch to
+    batch.
 
     Args:
         batch: Dictionary with images, image_ids, reply_subjects, image_urls, failed_items

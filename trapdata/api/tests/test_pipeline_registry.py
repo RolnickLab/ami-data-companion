@@ -10,7 +10,7 @@ The tests pin these rules:
   each detection by its own label;
 * a filter returns the detections it rejects with its own label marked
   non-terminal, and leaves out the detections it did not classify;
-* per-request options reach the algorithms through ``pipeline_stage_options``;
+* on the /process path, the request's options reach the terminal algorithm only;
 * the /process path and the worker run pipeline stages with the same result.
 """
 
