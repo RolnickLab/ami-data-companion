@@ -54,6 +54,17 @@ MOTH_FILTER = PipelineStage(
 )
 
 
+# The insect order classifier's label for moths and butterflies, as spelled in
+# its category map.
+LEPIDOPTERA_ORDER_LABEL = "Lepidoptera"
+
+# The order filter used by the AnyBug species pipelines: only detections whose
+# top order is Lepidoptera go on; the rest are returned with their order label.
+LEPIDOPTERA_ORDER_FILTER = PipelineStage(
+    algorithm=InsectOrderClassifier, pass_labels=(LEPIDOPTERA_ORDER_LABEL,)
+)
+
+
 def _species_pipeline(classifier_class: type[APIMothClassifier]) -> PipelineDefinition:
     """A pipeline that detects, keeps the moths, then classifies them."""
     return PipelineDefinition(
@@ -62,6 +73,27 @@ def _species_pipeline(classifier_class: type[APIMothClassifier]) -> PipelineDefi
             MOTH_FILTER,
             PipelineStage(algorithm=classifier_class, terminal=True),
         )
+    )
+
+
+def _anybug_species_pipeline(
+    classifier_class: type[APIMothClassifier], name: str
+) -> PipelineDefinition:
+    """A pipeline that detects any insect, keeps the moths and butterflies by
+    insect order, then classifies them to species."""
+    return PipelineDefinition(
+        stages=(
+            ANYBUG_DETECTOR,
+            LEPIDOPTERA_ORDER_FILTER,
+            PipelineStage(algorithm=classifier_class, terminal=True),
+        ),
+        name=name,
+        description=(
+            "Finds any insect with the AnyBug Mixed v2 detector and keeps moths "
+            "and butterflies by insect order. It identifies those to species with "
+            f"the {classifier_class.name} and returns other insects labelled by "
+            "order."
+        ),
     )
 
 
@@ -99,6 +131,18 @@ PIPELINE_CHOICES: dict[str, PipelineDefinition] = {
             "on moth-sheet, sticky-card and natural photos, then classifies each "
             "detection to one of 16 insect orders."
         ),
+    ),
+    "anybug_mixed_v2_global_moths_2024": _anybug_species_pipeline(
+        MothClassifierGlobal,
+        name="Global Species Classifier with AnyBug Mixed v2 Detector",
+    ),
+    "anybug_mixed_v2_quebec_vermont_moths_2023": _anybug_species_pipeline(
+        MothClassifierQuebecVermont,
+        name="Quebec & Vermont Species Classifier with AnyBug Mixed v2 Detector",
+    ),
+    "anybug_mixed_v2_uk_denmark_moths_2023": _anybug_species_pipeline(
+        MothClassifierUKDenmark,
+        name="UK & Denmark Species Classifier with AnyBug Mixed v2 Detector",
     ),
 }
 

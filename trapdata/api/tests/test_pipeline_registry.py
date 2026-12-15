@@ -19,8 +19,16 @@ import torch
 
 from trapdata.antenna import worker
 from trapdata.api import pipelines
-from trapdata.api.models.classification import MothClassifierGlobal
-from trapdata.api.models.localization import APIMothDetector
+from trapdata.api.models.classification import (
+    InsectOrderClassifier,
+    MothClassifierGlobal,
+    MothClassifierQuebecVermont,
+    MothClassifierUKDenmark,
+)
+from trapdata.api.models.localization import (
+    APIAnyBugDetector_YOLO26s_Mixed_v2,
+    APIMothDetector,
+)
 from trapdata.api.pipelines import PIPELINE_CHOICES, ProcessEndpointPipelineStageRunner
 from trapdata.api.schemas import PipelineConfigRequest, SourceImage
 from trapdata.api.tests.stub_algorithms import (
@@ -128,6 +136,27 @@ def test_every_pipeline_advertises_a_distinct_name():
             f"{advertised!r}; set PipelineDefinition.name on one of them"
         )
         slug_by_name[advertised] = slug
+
+
+@pytest.mark.parametrize(
+    "pipeline_slug, species_classifier",
+    [
+        ("anybug_mixed_v2_global_moths_2024", MothClassifierGlobal),
+        ("anybug_mixed_v2_quebec_vermont_moths_2023", MothClassifierQuebecVermont),
+        ("anybug_mixed_v2_uk_denmark_moths_2023", MothClassifierUKDenmark),
+    ],
+)
+def test_anybug_species_pipelines_filter_on_the_lepidoptera_order(
+    pipeline_slug, species_classifier
+):
+    """The AnyBug species pipelines send only detections whose top insect order
+    is Lepidoptera to the species classifier. Reads class attributes only."""
+    pipeline_definition = pipelines.PIPELINE_CHOICES[pipeline_slug]
+    assert pipeline_definition.stages == (
+        PipelineStage(algorithm=APIAnyBugDetector_YOLO26s_Mixed_v2),
+        PipelineStage(algorithm=InsectOrderClassifier, pass_labels=("Lepidoptera",)),
+        PipelineStage(algorithm=species_classifier, terminal=True),
+    )
 
 
 # ---------------------------------------------------------------------------

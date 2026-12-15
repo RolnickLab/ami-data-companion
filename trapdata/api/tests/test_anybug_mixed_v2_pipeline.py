@@ -1,11 +1,12 @@
-"""End-to-end test for the ``anybug_mixed_v2_insect_orders_2025`` pipeline.
+"""End-to-end tests for pipelines that use the AnyBug Mixed v2 detector.
 
-The AnyBug Mixed v2 oriented-box detector feeds the insect order classifier.
-One test image goes through the API's /process endpoint, which reads it as a
-PIL image, and through the Antenna worker, which reads it as a tensor, against
-a local fake of the Antenna API. Both paths must find exactly the same
-whole-pixel boxes and give them the same orders. The first run downloads the detector weights (about
-22 MB) and the order classifier weights, then caches them.
+For ``anybug_mixed_v2_insect_orders_2025``, one test image goes through the
+API's /process endpoint, which reads it as a PIL image, and through the Antenna
+worker, which reads it as a tensor, against a local fake of the Antenna API.
+Both paths must find exactly the same whole-pixel boxes and give them the same
+orders. For ``anybug_mixed_v2_global_moths_2024``, the same image goes through
+the worker, and only detections whose top order is Lepidoptera may get a
+species label. The first run downloads the model weights, then caches them.
 """
 
 import pathlib
@@ -20,7 +21,10 @@ from trapdata.antenna.tests import antenna_api_server
 from trapdata.antenna.tests.antenna_api_server import app as antenna_app
 from trapdata.antenna.worker import _process_job
 from trapdata.api.api import PipelineChoice, PipelineRequest, PipelineResponse, app
-from trapdata.api.models.classification import InsectOrderClassifier
+from trapdata.api.models.classification import (
+    InsectOrderClassifier,
+    MothClassifierGlobal,
+)
 from trapdata.api.schemas import DetectionResponse
 from trapdata.api.tests.image_server import StaticFileTestServer
 from trapdata.api.tests.utils import get_test_images, patch_antenna_api_requests
@@ -56,6 +60,22 @@ class TestAnyBugMixedV2Pipeline(TestCase):
     def setUp(self):
         antenna_api_server.reset()
 
+    def _run_worker_job(self, pipeline_slug: str, job_id: int) -> None:
+        """Run the worker on a job queued in the fake Antenna API, on the GPU
+        when there is one."""
+        settings = MagicMock()
+        settings.antenna_api_base_url = "http://testserver/api/v2"
+        settings.antenna_api_auth_token = "test-token"
+        settings.antenna_api_batch_size = 1
+        settings.num_workers = 0
+        settings.localization_batch_size = 1
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        antenna_client = TestClient(antenna_app, follow_redirects=False)
+        with patch_antenna_api_requests(antenna_client):
+            self.assertTrue(
+                _process_job(pipeline_slug, job_id, settings, device=device)
+            )
+
     def test_process_endpoint_and_worker_find_the_same_insects(self):
         (image,) = get_test_images(
             self.file_server, self.test_images_dir, subdir="vermont", num=1
@@ -65,19 +85,10 @@ class TestAnyBugMixedV2Pipeline(TestCase):
             id="task_0", image_id=image.id, image_url=image.url, reply_subject="r"
         )
         antenna_api_server.setup_job(job_id=300, tasks=[task])
-        settings = MagicMock()
-        settings.antenna_api_base_url = "http://testserver/api/v2"
-        settings.antenna_api_auth_token = "test-token"
-        settings.antenna_api_batch_size = 1
-        settings.num_workers = 0
-        settings.localization_batch_size = 1
-        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        antenna_client = TestClient(antenna_app, follow_redirects=False)
 
         with self.file_server:
             response = TestClient(app).post("/process", json=request.model_dump())
-            with patch_antenna_api_requests(antenna_client):
-                self.assertTrue(_process_job(SLUG, 300, settings, device=device))
+            self._run_worker_job(SLUG, 300)
         self.assertEqual(response.status_code, 200, response.text[:500])
 
         from_process = _boxes_and_orders(PipelineResponse(**response.json()).detections)
@@ -88,3 +99,39 @@ class TestAnyBugMixedV2Pipeline(TestCase):
         # Antenna matches detections by exact box, so the two paths must agree
         # exactly.
         self.assertEqual(from_worker, from_process)
+
+    def test_global_species_pipeline_identifies_only_lepidoptera(self):
+        """Detections whose top order is Lepidoptera get a terminal species
+        label; every other detection keeps only its non-terminal order label."""
+        pipeline_slug = "anybug_mixed_v2_global_moths_2024"
+        (image,) = get_test_images(
+            self.file_server, self.test_images_dir, subdir="vermont", num=1
+        )
+        task = AntennaPipelineProcessingTask(
+            id="task_0", image_id=image.id, image_url=image.url, reply_subject="r"
+        )
+        antenna_api_server.setup_job(job_id=301, tasks=[task])
+
+        with self.file_server:
+            self._run_worker_job(pipeline_slug, 301)
+
+        (posted,) = antenna_api_server.get_posted_results(301)
+        kinds = set()
+        for detection in posted.result.detections:
+            (order,) = [
+                c
+                for c in detection.classifications
+                if c.algorithm.key == InsectOrderClassifier.get_key()
+            ]
+            self.assertFalse(order.terminal)
+            terminal = [c for c in detection.classifications if c.terminal]
+            if order.classification == "Lepidoptera":
+                self.assertEqual(
+                    [c.algorithm.key for c in terminal],
+                    [MothClassifierGlobal.get_key()],
+                )
+            else:
+                self.assertEqual(terminal, [])
+            kinds.add(order.classification == "Lepidoptera")
+        # The test image holds both moths and other insects.
+        self.assertEqual(kinds, {True, False})
