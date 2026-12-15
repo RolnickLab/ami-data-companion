@@ -3,7 +3,11 @@ import typing
 
 import torch
 
-from trapdata.ml.models.localization import MothObjectDetector_FasterRCNN_2023
+from trapdata.ml.models.localization import (
+    AnyBugObjectDetector_YOLO26s_Mixed_v2,
+    MothObjectDetector_FasterRCNN_2023,
+    YoloDetection,
+)
 
 from ..datasets import LocalizationImageDataset
 from ..schemas import AlgorithmReference, BoundingBox, DetectionResponse, SourceImage
@@ -110,3 +114,16 @@ class APIMothDetector(APIObjectDetector, MothObjectDetector_FasterRCNN_2023):
                 self.results.append(
                     self.make_detection(image_id, bbox, seconds_per_item)
                 )
+
+
+class APIAnyBugDetector_YOLO26s_Mixed_v2(
+    APIObjectDetector, AnyBugObjectDetector_YOLO26s_Mixed_v2
+):
+    def save_results(self, item_ids, batch_output, seconds_per_item, *args, **kwargs):
+        detections: list[YoloDetection]
+        for image_id, detections in zip(item_ids, batch_output):
+            for d in detections:
+                bbox = BoundingBox(x1=d.x1, y1=d.y1, x2=d.x2, y2=d.y2)
+                detection = self.make_detection(image_id, bbox, seconds_per_item)
+                detection.rotation = d.rotation
+                self.results.append(detection)

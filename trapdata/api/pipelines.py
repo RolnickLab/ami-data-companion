@@ -23,7 +23,11 @@ from .models.classification import (
     MothClassifierTuringKenyaUganda,
     MothClassifierUKDenmark,
 )
-from .models.localization import APIMothDetector, APIObjectDetector
+from .models.localization import (
+    APIAnyBugDetector_YOLO26s_Mixed_v2,
+    APIMothDetector,
+    APIObjectDetector,
+)
 from .schemas import (
     AlgorithmCategoryMapResponse,
     AlgorithmConfigResponse,
@@ -40,6 +44,7 @@ from .schemas import (
 
 
 MOTH_DETECTOR = PipelineStage(algorithm=APIMothDetector)
+ANYBUG_DETECTOR = PipelineStage(algorithm=APIAnyBugDetector_YOLO26s_Mixed_v2)
 
 # The binary moth/non-moth filter used by every species pipeline: only "moth"
 # detections go on; the rest are returned with the non-moth label.
@@ -82,6 +87,18 @@ PIPELINE_CHOICES: dict[str, PipelineDefinition] = {
             MOTH_DETECTOR,
             PipelineStage(algorithm=InsectOrderClassifier, terminal=True),
         )
+    ),
+    "anybug_mixed_v2_insect_orders_2025": PipelineDefinition(
+        stages=(
+            ANYBUG_DETECTOR,
+            PipelineStage(algorithm=InsectOrderClassifier, terminal=True),
+        ),
+        name="Insect Order Classifier with AnyBug Mixed v2 Detector",
+        description=(
+            "Finds any insect with the AnyBug Mixed v2 detector, which is trained "
+            "on moth-sheet, sticky-card and natural photos, then classifies each "
+            "detection to one of 16 insect orders."
+        ),
     ),
 }
 

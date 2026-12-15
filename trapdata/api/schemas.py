@@ -114,6 +114,18 @@ class DetectionResponse(pydantic.BaseModel):
     timestamp: datetime.datetime
     crop_image_url: str | None = None
     classifications: list[ClassificationResponse] = []
+    rotation: float | None = pydantic.Field(
+        default=None,
+        description=(
+            "For detectors that predict oriented boxes, the angle in degrees, "
+            "in (-90, 0], between the image x axis and one side of the rotated "
+            "box, as cv2.minAreaRect gives it for the box corners. It is "
+            "measured in image coordinates (y points down), so a negative "
+            "angle turns the side counterclockwise on screen. The angle does "
+            "not say which side is the longer one. `bbox` is the axis-aligned "
+            "envelope of the rotated box."
+        ),
+    )
 
 
 class SourceImageRequest(pydantic.BaseModel):
