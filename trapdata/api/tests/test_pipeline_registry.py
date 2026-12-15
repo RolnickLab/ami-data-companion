@@ -28,9 +28,8 @@ from trapdata.api.api import (
     PipelineDefinition,
     run_classification_stages,
 )
-from trapdata.api.models.base import APIInferenceBaseClass
 from trapdata.api.models.classification import APIMothClassifier, MothClassifierGlobal
-from trapdata.api.models.localization import APIMothDetector
+from trapdata.api.models.localization import APIMothDetector, APIObjectDetector
 from trapdata.api.schemas import (
     AlgorithmReference,
     BoundingBox,
@@ -126,11 +125,10 @@ class _StubStage(APIMothClassifier):
         return detection
 
 
-class _StubDetector(APIInferenceBaseClass, ObjectDetector):
+class _StubDetector(APIObjectDetector, ObjectDetector):
     """A detector that loads no weights and finds one full-frame box per image
     in a batch of 16x16 image tensors."""
 
-    task_type = "localization"
     name = "Stub detector"
     description = "stub detector"
     weights_path = "https://example.invalid/detector.pt"
@@ -143,9 +141,6 @@ class _StubDetector(APIInferenceBaseClass, ObjectDetector):
     def get_key(self) -> str:
         return "stub-detector"
 
-    def reset(self, source_images):
-        self.results = []
-
     def predict_batch(self, images):
         return list(images)
 
@@ -155,15 +150,9 @@ class _StubDetector(APIInferenceBaseClass, ObjectDetector):
     def save_results(self, item_ids, batch_output, seconds_per_item, *args, **kwargs):
         for image_id, image_output in zip(item_ids, batch_output):
             for x1, y1, x2, y2 in image_output:
+                bbox = BoundingBox(x1=x1, y1=y1, x2=x2, y2=y2)
                 self.results.append(
-                    DetectionResponse(
-                        source_image_id=image_id,
-                        bbox=BoundingBox(x1=x1, y1=y1, x2=x2, y2=y2),
-                        algorithm=AlgorithmReference(
-                            name=self.name, key=self.get_key()
-                        ),
-                        timestamp=datetime.datetime.now(),
-                    )
+                    self.make_detection(image_id, bbox, seconds_per_item)
                 )
 
 
@@ -248,7 +237,7 @@ def test_every_pipeline_advertises_a_distinct_name():
 
 
 def test_definition_rejects_stages_of_the_wrong_type():
-    with pytest.raises(TypeError, match="APIInferenceBaseClass and ObjectDetector"):
+    with pytest.raises(TypeError, match="APIObjectDetector"):
         PipelineDefinition(detector=MothClassifierGlobal, terminal=MothClassifierGlobal)
     with pytest.raises(TypeError, match="APIMothClassifier"):
         PipelineDefinition(detector=APIMothDetector, terminal=APIMothDetector)

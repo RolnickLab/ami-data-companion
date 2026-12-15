@@ -18,7 +18,6 @@ from ..common.logs import logger  # noqa: F401
 from ..ml.models.localization import ObjectDetector
 from ..ml.utils import resolve_model_url
 from . import settings
-from .models.base import APIInferenceBaseClass
 from .models.classification import (
     APIMothClassifier,
     InsectOrderClassifier,
@@ -32,7 +31,7 @@ from .models.classification import (
     MothClassifierTuringKenyaUganda,
     MothClassifierUKDenmark,
 )
-from .models.localization import APIMothDetector
+from .models.localization import APIMothDetector, APIObjectDetector
 from .schemas import (
     AlgorithmCategoryMapResponse,
     AlgorithmConfigResponse,
@@ -60,23 +59,16 @@ app.add_middleware(GZipMiddleware)
 
 
 def _require_detector_class(obj: object, where: str) -> None:
-    """Raise TypeError unless ``obj`` is an API detector class.
-
-    There is no single base class for API detectors, so a detector must subclass
-    both APIInferenceBaseClass (the API request plumbing) and ObjectDetector (the
-    batch inference interface), and set ``task_type = "localization"``.
-    APIMothDetector is the example to follow.
-    """
+    """Raise TypeError unless ``obj`` subclasses both APIObjectDetector (the API
+    request plumbing) and an ML-layer ObjectDetector (the inference)."""
     if not (
         isinstance(obj, type)
-        and issubclass(obj, APIInferenceBaseClass)
+        and issubclass(obj, APIObjectDetector)
         and issubclass(obj, ObjectDetector)
-        and getattr(obj, "task_type", None) == "localization"
     ):
         raise TypeError(
-            f"{where} must be a detector class that subclasses "
-            "APIInferenceBaseClass and ObjectDetector and sets "
-            f'task_type = "localization", like APIMothDetector; got {obj!r}'
+            f"{where} must be a detector class that subclasses APIObjectDetector "
+            f"and an ObjectDetector, like APIMothDetector; got {obj!r}"
         )
 
 
@@ -133,9 +125,7 @@ class PipelineDefinition:
     whenever two pipelines share a terminal classifier.
     """
 
-    # Typed as the API base class because there is no narrower shared base for
-    # API detectors; __post_init__ checks the full requirement.
-    detector: type[APIInferenceBaseClass]
+    detector: type[APIObjectDetector]
     terminal: type[APIMothClassifier]
     intermediates: tuple[IntermediateStage, ...] = ()
     name: str | None = None

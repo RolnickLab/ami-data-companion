@@ -21,8 +21,8 @@ from trapdata.api.api import (
     StageRunner,
     run_classification_stages,
 )
-from trapdata.api.models.base import APIInferenceBaseClass
 from trapdata.api.models.classification import APIMothClassifier
+from trapdata.api.models.localization import APIObjectDetector
 from trapdata.api.schemas import (
     DetectionResponse,
     PipelineConfigRequest,
@@ -238,7 +238,7 @@ def _make_tensor_stage_runner(
 
 
 def _detect_from_tensors(
-    detector: APIInferenceBaseClass,
+    detector: APIObjectDetector,
     images: list[torch.Tensor],
     image_ids: list[str],
 ) -> tuple[int, list[DetectionResponse]]:
@@ -267,7 +267,7 @@ def _detect_from_tensors(
 def _process_batch(
     batch: dict,
     batch_num: int,
-    detector: APIInferenceBaseClass,
+    detector: APIObjectDetector,
     stage_models: dict[type[APIMothClassifier], APIMothClassifier],
     pipeline_def: PipelineDefinition,
     pipeline: str,
@@ -425,7 +425,7 @@ def _process_job(
         job_id=job_id,
         settings=settings,
     )
-    detector: APIInferenceBaseClass | None = None
+    detector: APIObjectDetector | None = None
     stage_models: dict[type[APIMothClassifier], APIMothClassifier] = {}
 
     # Every stage (detector, gate(s), terminal) comes from the pipeline's
