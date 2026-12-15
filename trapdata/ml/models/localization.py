@@ -18,6 +18,13 @@ from trapdata.db.models.queue import ImageQueue
 from trapdata.ml.models.base import InferenceBaseClass
 from trapdata.ml.utils import load_model_checkpoint, open_image
 
+# The most boxes any detector returns for one image. Each detection carries the
+# scores and logits of every class of the species classifier (about 29,000 for
+# the global one), so one limit for all detectors keeps memory, response size
+# and classifier load predictable. It is above Ultralytics' default of 300,
+# because dense moth sheets can hold more boxes than that.
+MAX_DETECTIONS_PER_IMAGE = 500
+
 
 class LocalizationIterableDatabaseDataset(torch.utils.data.IterableDataset):
     def __init__(self, queue, image_transforms, batch_size=1):
@@ -214,7 +221,7 @@ class MothObjectDetector_FasterRCNN_2021(ObjectDetector):
         "Accurate but can be slow on a machine without GPU."
     )
     bbox_score_threshold = 0.99
-    box_detections_per_img = 500
+    box_detections_per_img = MAX_DETECTIONS_PER_IMAGE
 
     def get_model(self):
         model = torchvision.models.detection.fasterrcnn_resnet50_fpn(
@@ -261,7 +268,7 @@ class MothObjectDetector_FasterRCNN_2023(ObjectDetector):
         "Accurate but can be slow on a machine without GPU."
     )
     bbox_score_threshold = 0.80
-    box_detections_per_img = 500
+    box_detections_per_img = MAX_DETECTIONS_PER_IMAGE
 
     def get_model(self):
         num_classes = 2  # 1 class (object) + background
@@ -307,7 +314,7 @@ class MothObjectDetector_FasterRCNN_MobileNet_2023(ObjectDetector):
     trainable_backbone_layers = 6  # all layers are trained
     anchor_sizes = (64, 128, 256, 512)
     num_classes = 2
-    box_detections_per_img = 500
+    box_detections_per_img = MAX_DETECTIONS_PER_IMAGE
 
     def get_model(self):
         norm_layer = torch.nn.BatchNorm2d
@@ -483,7 +490,7 @@ class YoloOBBObjectDetector(ObjectDetector):
     bbox_score_threshold = 0.25
     # IoU above which Ultralytics' NMS drops the lower-scoring of two boxes.
     nms_iou_threshold = 0.7
-    box_detections_per_img = 300
+    box_detections_per_img = MAX_DETECTIONS_PER_IMAGE
 
     def get_labels(self, labels_path) -> dict[int, str]:
         # The base __init__ assigns the return value to self.category_map, so
@@ -629,8 +636,3 @@ class AnyBugObjectDetector_YOLO26s_Mixed_v2(YoloOBBObjectDetector):
     # The Mothbot app's config for this model uses a much lower IoU (0.1); the
     # Ultralytics default is kept until the two are compared on Antenna data.
     nms_iou_threshold = 0.7
-    # Each detection carries the scores and logits of every class of the species
-    # classifier (about 29,000 for the global one), so this cap bounds memory
-    # and result size. Dense moth sheets can hold more than Ultralytics' default
-    # of 300 boxes.
-    box_detections_per_img = 1000
