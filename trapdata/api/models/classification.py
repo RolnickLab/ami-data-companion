@@ -172,6 +172,11 @@ class APIMothClassifier(
         self.update_classification(detection, classification)
         return detection
 
+    # These classes are combined with the ML-layer classes by multiple
+    # inheritance, so a method name here must not be one the ML-layer classes
+    # define (run, reset, predict_batch, save_results) unless it is meant to
+    # replace that behaviour, as run() does. run() reads images through the
+    # algorithm's own dataset; classify() takes images already in memory.
     def classify(
         self,
         detections: list[DetectionResponse],
@@ -184,7 +189,10 @@ class APIMothClassifier(
         values from 0 to 1. Each label is attached to its detection in place. A
         detection whose box has zero width or height in pixels cannot be cropped;
         it is logged and left out of the returned list, so it is not returned as a
-        bare box. Returns the detections it classified.
+        bare box. Returns the detections it classified. The per-call state on
+        the classifier is cleared before returning, so a classifier loaded for a
+        whole job does not keep the last batch alive. Callers use the return
+        value and do not read ``results`` afterwards.
         """
         self.reset(detections)
         transforms = self.get_transforms()
@@ -219,7 +227,9 @@ class APIMothClassifier(
                     predictions=predictions_batch[crop_i],
                 )
 
-        return [self.detections[idx] for idx in valid_indices]
+        classified_detections = [self.detections[idx] for idx in valid_indices]
+        self.reset([])
+        return classified_detections
 
     def run(self) -> list[DetectionResponse]:
         """Classify the detections, reading each crop's image by URL through this

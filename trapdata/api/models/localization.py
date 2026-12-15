@@ -60,6 +60,11 @@ class APIObjectDetector(APIInferenceBaseClass):
         super().run()
         return self.results
 
+    # These classes are combined with the ML-layer classes by multiple
+    # inheritance, so a method name here must not be one the ML-layer classes
+    # define (run, reset, predict_batch, save_results) unless it is meant to
+    # replace that behaviour, as run() does. run() reads images through the
+    # algorithm's own dataset; detect() takes images already in memory.
     def detect(
         self, images: list[torch.Tensor], image_ids: list[str]
     ) -> list[DetectionResponse]:
@@ -68,7 +73,10 @@ class APIObjectDetector(APIInferenceBaseClass):
 
         Each image is a CHW float tensor with values from 0 to 1, as
         ``torchvision.transforms.ToTensor`` produces, and ``image_ids[i]`` names
-        ``images[i]``. Results from an earlier call are cleared first.
+        ``images[i]``. The per-call state on the detector is cleared before the
+        detections are returned, so a detector loaded for a whole job does not
+        keep the last batch alive. Callers use the return value and do not read
+        ``results`` afterwards.
         """
         self.results = []
         batch_output = []
@@ -79,7 +87,8 @@ class APIObjectDetector(APIInferenceBaseClass):
         self.save_results(
             item_ids=image_ids, batch_output=batch_output, seconds_per_item=0
         )
-        return self.results
+        detections, self.results = self.results, []
+        return detections
 
 
 class APIMothDetector(APIObjectDetector, MothObjectDetector_FasterRCNN_2023):
