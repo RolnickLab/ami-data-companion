@@ -79,10 +79,11 @@ class _StubClassifier(APIMothClassifier):
         type(self).received_init_kwargs = {"terminal": terminal, **kwargs}
 
     def _label(self, detection: DetectionResponse) -> None:
-        detection.classifications = [
-            c for c in detection.classifications if c.algorithm.key != self.get_key()
-        ]
-        detection.classifications.append(
+        # The real update_classification attaches the label. Every stub shares
+        # one display name, so a pipeline of stubs also checks that a label
+        # replaces only the earlier label with its own algorithm key.
+        self.update_classification(
+            detection,
             ClassificationResponse(
                 classification=self.labels[detection.source_image_id],
                 scores=[1.0],
@@ -90,7 +91,7 @@ class _StubClassifier(APIMothClassifier):
                 algorithm=AlgorithmReference(name=self.name, key=self.get_key()),
                 terminal=self.terminal,
                 timestamp=datetime.datetime.now(),
-            )
+            ),
         )
 
     def run(self) -> list[DetectionResponse]:

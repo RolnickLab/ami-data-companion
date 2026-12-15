@@ -135,9 +135,12 @@ class APIMothClassifier(
     def update_classification(
         self, detection: DetectionResponse, new_classification: ClassificationResponse
     ) -> None:
-        # Remove all existing classifications from this algorithm
+        # Replace an earlier label from this algorithm, matched by key rather than
+        # by display name, because a pipeline keeps algorithm keys unique but not
+        # names. Labels from the other pipeline stages stay on the detection.
+        new_algorithm_key = new_classification.algorithm.key
         detection.classifications = [
-            c for c in detection.classifications if c.algorithm.name != self.name
+            c for c in detection.classifications if c.algorithm.key != new_algorithm_key
         ]
         # Add the new classification for this algorithm
         detection.classifications.append(new_classification)
