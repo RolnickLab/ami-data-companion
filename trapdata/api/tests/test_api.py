@@ -5,11 +5,7 @@ from unittest import TestCase
 from fastapi.testclient import TestClient
 
 from trapdata.api.api import PipelineChoice, PipelineRequest, PipelineResponse, app
-from trapdata.api.pipelines import (
-    PIPELINE_CHOICES,
-    make_algorithm_response,
-    make_pipeline_config_response,
-)
+from trapdata.api.pipelines import PIPELINE_CHOICES, make_pipeline_config_response
 from trapdata.api.schemas import PipelineConfigRequest
 from trapdata.api.tests.image_server import StaticFileTestServer
 from trapdata.api.tests.utils import (
@@ -73,20 +69,18 @@ class TestInferenceAPI(TestCase):
                 self.fail(f"Pipeline request did not return a valid response: {e}")
 
     def test_pipeline_config_with_binary_classifier(self):
-        """A pipeline's advertised config lists one algorithm per configured
+        """A pipeline's advertised config lists one algorithm per pipeline
         stage, terminal classifier last. A species pipeline runs detector, binary
         moth filter, then species classifier, so it advertises three; the
-        binary-only pipeline has no intermediate filter, so it advertises two.
+        binary-only pipeline has no filter, so it advertises two.
         """
         binary_pipeline_slug = "moth_binary"
         binary_pipeline = PIPELINE_CHOICES[binary_pipeline_slug]
-        binary_classifier = binary_pipeline.terminal(source_images=[], detections=[])
-        binary_classifier_key = make_algorithm_response(binary_classifier).key
+        binary_classifier_key = binary_pipeline.stages[-1].algorithm.get_key()
 
         species_pipeline_slug = "quebec_vermont_moths_2023"
         species_pipeline = PIPELINE_CHOICES[species_pipeline_slug]
-        species_classifier = species_pipeline.terminal(source_images=[], detections=[])
-        species_classifier_key = make_algorithm_response(species_classifier).key
+        species_classifier_key = species_pipeline.stages[-1].algorithm.get_key()
 
         # A pipeline that finishes with a full species classifier.
         pipeline_config = make_pipeline_config_response(
@@ -111,9 +105,9 @@ class TestInferenceAPI(TestCase):
     def test_processing_with_only_binary_classifier(self):
         binary_classifier_pipeline_choice = "moth_binary"
         binary_algorithm_key = "moth_nonmoth_classifier"
-        BinaryAlgorithmClass = PIPELINE_CHOICES[
-            binary_classifier_pipeline_choice
-        ].terminal
+        BinaryAlgorithmClass = (
+            PIPELINE_CHOICES[binary_classifier_pipeline_choice].stages[-1].algorithm
+        )
         # Create an instance to get the num_classes
         binary_algorithm = BinaryAlgorithmClass(source_images=[], detections=[])
 

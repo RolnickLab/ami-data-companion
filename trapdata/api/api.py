@@ -16,11 +16,10 @@ from .pipelines import (
     PIPELINE_CHOICES,
     detect_from_urls,
     make_pipeline_config_response,
-    make_run_classifier_from_urls,
-    run_classification_stages,
+    make_pipeline_stage_runner_from_urls,
+    run_pipeline_stages,
     select_pipelines,
 )
-from .schemas import AlgorithmConfigResponse
 from .schemas import PipelineRequest as PipelineRequest_
 from .schemas import PipelineResultsResponse as PipelineResponse_
 from .schemas import ProcessingServiceInfoResponse, SourceImage, SourceImageResponse
@@ -86,8 +85,6 @@ async def root():
 @app.post("/process", tags=["services"])  # new endpoint
 @app.post("/process/", tags=["services"])  # new endpoint
 async def process(data: PipelineRequest) -> PipelineResponse:
-    algorithms_used: dict[str, AlgorithmConfigResponse] = {}
-
     # Ensure that the source images are unique, filter out duplicates
     source_images_index = {
         source_image.id: source_image for source_image in data.source_images
@@ -108,16 +105,16 @@ async def process(data: PipelineRequest) -> PipelineResponse:
 
     start_time = time.time()
 
-    pipeline = PIPELINE_CHOICES[str(data.pipeline)]
+    pipeline_slug = str(data.pipeline)
+    pipeline_definition = PIPELINE_CHOICES[pipeline_slug]
 
-    detector_results = detect_from_urls(pipeline, source_images, algorithms_used)
+    detector_results = detect_from_urls(pipeline_definition, source_images)
 
-    detections_to_return = run_classification_stages(
-        pipeline=pipeline,
+    detections_to_return = run_pipeline_stages(
+        pipeline_definition=pipeline_definition,
         detector_results=detector_results,
         config=data.config,
-        algorithms_used=algorithms_used,
-        run_classifier=make_run_classifier_from_urls(source_images),
+        run_pipeline_stage=make_pipeline_stage_runner_from_urls(source_images),
     )
     end_time = time.time()
     seconds_elapsed = float(end_time - start_time)
@@ -125,7 +122,11 @@ async def process(data: PipelineRequest) -> PipelineResponse:
     logger.info(
         f"Processed {len(source_images)} images in {seconds_elapsed:.2f} seconds"
     )
-    logger.info(f"Algorithms used: {list(algorithms_used.keys())}")
+    algorithm_keys = [
+        pipeline_stage.algorithm.get_key()
+        for pipeline_stage in pipeline_definition.stages
+    ]
+    logger.info(f"Pipeline {pipeline_slug} used algorithms: {algorithm_keys}")
     logger.info(f"Returning {len(detections_to_return)} detections")
     # print(all_detections)
 
@@ -197,8 +198,8 @@ def initialize_service_info(
     by select_pipelines are included.
     """
     pipeline_configs = [
-        make_pipeline_config_response(pipeline, slug=slug)
-        for slug, pipeline in select_pipelines(pipelines).items()
+        make_pipeline_config_response(pipeline_definition, slug=slug)
+        for slug, pipeline_definition in select_pipelines(pipelines).items()
     ]
 
     _info = ProcessingServiceInfoResponse(

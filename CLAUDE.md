@@ -155,7 +155,8 @@ trapdata/
 - **Main endpoint:** `POST /process` - Process images through pipeline
 - **Critical files:**
   - `trapdata/api/api.py` - FastAPI app and endpoints
-  - `trapdata/api/pipelines.py` - Pipeline registry and the stage engine shared with the worker
+  - `trapdata/api/pipelines.py` - Pipeline registry and the engine that runs pipeline stages, shared with the worker
+  - `trapdata/ml/pipeline_definition.py` - `PipelineStage` and `PipelineDefinition`, the shape of a pipeline
   - `trapdata/api/schemas.py` - Pydantic request/response models
   - `trapdata/api/models/` - API-specific model implementations
 

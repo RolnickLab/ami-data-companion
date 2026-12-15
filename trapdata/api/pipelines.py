@@ -8,7 +8,7 @@ import typing
 from ..common.logs import logger
 from ..ml.models.base import InferenceBaseClass
 from ..ml.models.localization import ObjectDetector
-from ..ml.pipeline_definition import IntermediateStage, PipelineDefinition
+from ..ml.pipeline_definition import PipelineDefinition, PipelineStage
 from ..ml.utils import resolve_model_url
 from . import settings
 from .models.classification import (
@@ -34,69 +34,66 @@ from .schemas import (
     SourceImage,
 )
 
+MOTH_DETECTOR = PipelineStage(APIMothDetector)
+
 # The binary moth/non-moth filter used by every species pipeline: only "moth"
-# detections proceed; everything else is returned tagged non-moth.
-BINARY_MOTH_FILTER = IntermediateStage(
-    classifier=MothClassifierBinary,
+# detections go on; the rest are returned with the non-moth label.
+MOTH_FILTER = PipelineStage(
+    MothClassifierBinary,
     pass_labels=(MothClassifierBinary.positive_binary_label,),
 )
 
+
+def _species_pipeline(classifier_class: type[APIMothClassifier]) -> PipelineDefinition:
+    """A pipeline that detects, keeps the moths, then classifies them."""
+    return PipelineDefinition(
+        (MOTH_DETECTOR, MOTH_FILTER, PipelineStage(classifier_class, terminal=True))
+    )
+
+
 PIPELINE_CHOICES: dict[str, PipelineDefinition] = {
-    "panama_moths_2023": PipelineDefinition(
-        APIMothDetector, MothClassifierPanama, (BINARY_MOTH_FILTER,)
+    "panama_moths_2023": _species_pipeline(MothClassifierPanama),
+    "panama_moths_2024": _species_pipeline(MothClassifierPanama2024),
+    "quebec_vermont_moths_2023": _species_pipeline(MothClassifierQuebecVermont),
+    "uk_denmark_moths_2023": _species_pipeline(MothClassifierUKDenmark),
+    "costa_rica_moths_turing_2024": _species_pipeline(MothClassifierTuringCostaRica),
+    "anguilla_moths_turing_2024": _species_pipeline(MothClassifierTuringAnguilla),
+    "kenya-uganda_moths_turing_2024": _species_pipeline(
+        MothClassifierTuringKenyaUganda
     ),
-    "panama_moths_2024": PipelineDefinition(
-        APIMothDetector, MothClassifierPanama2024, (BINARY_MOTH_FILTER,)
+    "global_moths_2024": _species_pipeline(MothClassifierGlobal),
+    "moth_binary": PipelineDefinition(
+        (MOTH_DETECTOR, PipelineStage(MothClassifierBinary, terminal=True))
     ),
-    "quebec_vermont_moths_2023": PipelineDefinition(
-        APIMothDetector, MothClassifierQuebecVermont, (BINARY_MOTH_FILTER,)
+    "insect_orders_2025": PipelineDefinition(
+        (MOTH_DETECTOR, PipelineStage(InsectOrderClassifier, terminal=True))
     ),
-    "uk_denmark_moths_2023": PipelineDefinition(
-        APIMothDetector, MothClassifierUKDenmark, (BINARY_MOTH_FILTER,)
-    ),
-    "costa_rica_moths_turing_2024": PipelineDefinition(
-        APIMothDetector, MothClassifierTuringCostaRica, (BINARY_MOTH_FILTER,)
-    ),
-    "anguilla_moths_turing_2024": PipelineDefinition(
-        APIMothDetector, MothClassifierTuringAnguilla, (BINARY_MOTH_FILTER,)
-    ),
-    "kenya-uganda_moths_turing_2024": PipelineDefinition(
-        APIMothDetector, MothClassifierTuringKenyaUganda, (BINARY_MOTH_FILTER,)
-    ),
-    "global_moths_2024": PipelineDefinition(
-        APIMothDetector, MothClassifierGlobal, (BINARY_MOTH_FILTER,)
-    ),
-    # The binary and order classifiers are themselves terminal, with no upstream
-    # gate: the stage list is the single source of truth for whether a binary
-    # filter runs.
-    "moth_binary": PipelineDefinition(APIMothDetector, MothClassifierBinary),
-    "insect_orders_2025": PipelineDefinition(APIMothDetector, InsectOrderClassifier),
 }
 
 
-def _require_api_stage_classes(slug: str, pipeline: PipelineDefinition) -> None:
-    """Raise TypeError unless every stage of a registry entry is an API wrapper
-    class, because the stage engine and the /info builders use their API members.
-    """
-    detector = pipeline.detector
-    if not (
-        issubclass(detector, APIObjectDetector) and issubclass(detector, ObjectDetector)
-    ):
-        raise TypeError(
-            f"Pipeline {slug!r}: the detector must subclass APIObjectDetector and an "
-            f"ObjectDetector, like APIMothDetector; got {detector!r}"
-        )
-    classifiers = [stage.classifier for stage in pipeline.intermediates]
-    for classifier in [*classifiers, pipeline.terminal]:
-        if not issubclass(classifier, APIMothClassifier):
+def _require_api_pipeline_stage_classes(
+    pipeline_slug: str, pipeline_definition: PipelineDefinition
+) -> None:
+    """Raise TypeError unless every pipeline stage of a registry entry uses an API
+    wrapper class, because the code here calls their API members."""
+    for pipeline_stage in pipeline_definition.stages:
+        algorithm_class = pipeline_stage.algorithm
+        if issubclass(algorithm_class, ObjectDetector):
+            if not issubclass(algorithm_class, APIObjectDetector):
+                raise TypeError(
+                    f"Pipeline {pipeline_slug!r}: the detector must subclass "
+                    "APIObjectDetector and an ObjectDetector, like APIMothDetector; "
+                    f"got {algorithm_class!r}"
+                )
+        elif not issubclass(algorithm_class, APIMothClassifier):
             raise TypeError(
-                f"Pipeline {slug!r}: every classifier must subclass "
-                f"APIMothClassifier; got {classifier!r}"
+                f"Pipeline {pipeline_slug!r}: every classifier must subclass "
+                f"APIMothClassifier; got {algorithm_class!r}"
             )
 
 
-for _slug, _pipeline in PIPELINE_CHOICES.items():
-    _require_api_stage_classes(_slug, _pipeline)
+for _pipeline_slug, _pipeline_definition in PIPELINE_CHOICES.items():
+    _require_api_pipeline_stage_classes(_pipeline_slug, _pipeline_definition)
 
 
 def parse_pipeline_setting(value: str) -> list[str]:
@@ -137,7 +134,7 @@ def top_label_for_algorithm(
 ) -> str | None:
     """Return the top predicted label assigned to ``detection`` by the algorithm
     with ``algorithm_key``, or ``None`` if that algorithm did not classify it.
-    Used by the intermediate gates to decide which detections proceed.
+    Used by the filters to decide which detections go on.
     """
     for classification in detection.classifications:
         if classification.algorithm.key == algorithm_key:
@@ -166,20 +163,6 @@ def make_category_map_response(
     )
 
 
-def make_algorithm_response(
-    model: APIMothDetector | APIMothClassifier,
-) -> AlgorithmConfigResponse:
-    category_map = make_category_map_response(model) if model.category_map else None
-    return AlgorithmConfigResponse(
-        name=model.name,
-        key=model.get_key(),
-        task_type=model.task_type,
-        description=model.description,
-        category_map=category_map,
-        uri=resolve_model_url(model.weights_path),
-    )
-
-
 def make_algorithm_config_response(
     model: APIMothDetector | APIMothClassifier,
 ) -> AlgorithmConfigResponse:
@@ -195,211 +178,179 @@ def make_algorithm_config_response(
 
 
 def make_pipeline_config_response(
-    pipeline: PipelineDefinition,
+    pipeline_definition: PipelineDefinition,
     slug: str,
 ) -> PipelineConfigResponse:
     """
-    Create a configuration for an entire pipeline by iterating its configured
-    stages: detector, any intermediate gate classifiers, then the terminal
-    classifier.
+    Describe a pipeline for /info: one algorithm per pipeline stage, in order.
 
     The advertised name and description come from the pipeline when it sets them
-    and from the terminal classifier otherwise.
+    and from the terminal algorithm otherwise.
     """
-    algorithms = []
-
-    detector: APIObjectDetector = pipeline.detector(source_images=[])
-    algorithms.append(make_algorithm_config_response(detector))
-
-    for stage in pipeline.intermediates:
-        gate: APIMothClassifier = stage.classifier(
-            source_images=[], detections=[], terminal=False
+    detector: APIObjectDetector = pipeline_definition.detector(source_images=[])
+    algorithm_configs = [make_algorithm_config_response(detector)]
+    for pipeline_stage in pipeline_definition.classifier_stages:
+        algorithm: APIMothClassifier = pipeline_stage.algorithm(
+            source_images=[], detections=[], terminal=pipeline_stage.terminal
         )
-        algorithms.append(make_algorithm_config_response(gate))
+        algorithm_configs.append(make_algorithm_config_response(algorithm))
 
-    classifier: APIMothClassifier = pipeline.terminal(
-        source_images=[],
-        detections=[],
-        batch_size=settings.classification_batch_size,
-        num_workers=settings.num_workers,
-        terminal=True,
-    )
-    algorithms.append(make_algorithm_config_response(classifier))
-
+    # The loop ends on the terminal pipeline stage.
+    terminal_algorithm = algorithm
     return PipelineConfigResponse(
-        name=pipeline.name or classifier.name,
+        name=pipeline_definition.name or terminal_algorithm.name,
         slug=slug,
-        description=pipeline.description or classifier.description,
+        description=pipeline_definition.description or terminal_algorithm.description,
         version=1,
-        algorithms=algorithms,
+        algorithms=algorithm_configs,
     )
 
 
-class RunClassifier(typing.Protocol):
-    """A function that runs one classifier on the given detections.
+class PipelineStageRunner(typing.Protocol):
+    """A function that runs one pipeline stage's algorithm on the given detections.
 
-    It attaches the classifier's label to each detection in place and returns
-    the classifier instance with ``results`` set to the detections it
-    classified. ``terminal`` says whether the classifier is the pipeline's last
-    one, and ``options`` holds the per-request options from stage_options.
+    It attaches the algorithm's label to each detection in place and returns the
+    detections the algorithm processed. ``options`` holds the per-request
+    options from pipeline_stage_options, including ``terminal``.
     """
 
     def __call__(
         self,
         *,
-        classifier_class: type[InferenceBaseClass],
+        algorithm_class: type[InferenceBaseClass],
         detections: list[DetectionResponse],
-        terminal: bool,
         options: dict[str, typing.Any],
-    ) -> APIMothClassifier:
+    ) -> list[DetectionResponse]:
         ...
 
 
-def stage_options(
-    config: PipelineConfigRequest, terminal: bool
+def pipeline_stage_options(
+    config: PipelineConfigRequest, pipeline_stage: PipelineStage
 ) -> dict[str, typing.Any]:
-    """Return the per-request options for one classifier stage.
+    """Return the per-request options for one pipeline stage's algorithm.
 
-    This is the only place that maps a request's config onto the classifiers, so
-    the /process path and the worker give a classifier the same options. ``example_config_param`` goes
-    to the terminal classifier only.
+    This is the only place that maps a request's config onto the algorithms, so
+    the /process path and the worker give an algorithm the same options.
+    ``example_config_param`` goes to the terminal algorithm only.
     """
-    if terminal:
-        return {"example_config_param": config.example_config_param}
-    return {}
+    options: dict[str, typing.Any] = {"terminal": pipeline_stage.terminal}
+    if pipeline_stage.terminal:
+        options["example_config_param"] = config.example_config_param
+    return options
 
 
-def make_run_classifier_from_urls(source_images: list[SourceImage]) -> RunClassifier:
-    """Return the function that runs one classifier on the /process path. It
-    constructs the classifier with its options as keyword arguments and reads
-    each crop's image from its URL.
+def make_pipeline_stage_runner_from_urls(
+    source_images: list[SourceImage],
+) -> PipelineStageRunner:
+    """Return the function that runs one pipeline stage on the /process path. It
+    constructs the algorithm with its options as keyword arguments and reads each
+    crop's image from its URL.
     """
 
-    def run_classifier(
+    def run_pipeline_stage(
         *,
-        classifier_class: type[InferenceBaseClass],
+        algorithm_class: type[InferenceBaseClass],
         detections: list[DetectionResponse],
-        terminal: bool,
         options: dict[str, typing.Any],
-    ) -> APIMothClassifier:
-        kwargs: dict = {
-            "source_images": source_images,
-            "detections": detections,
-            "batch_size": settings.classification_batch_size,
-            "num_workers": settings.num_workers,
-            # "single": True if len(detections) == 1 else False,
+    ) -> list[DetectionResponse]:
+        algorithm: APIMothClassifier = algorithm_class(
+            source_images=source_images,
+            detections=detections,
+            batch_size=settings.classification_batch_size,
+            num_workers=settings.num_workers,
+            # single=True if len(detections) == 1 else False,
             # @TODO solve issues with reading images in multiprocessing
-            "single": True,
-            "terminal": terminal,
+            single=True,
             **options,
-        }
-        classifier: APIMothClassifier = classifier_class(**kwargs)
-        classifier.run()
-        return classifier
+        )
+        return algorithm.run()
 
-    return run_classifier
+    return run_pipeline_stage
 
 
-def run_classification_stages(
-    pipeline: PipelineDefinition,
+def run_pipeline_stages(
+    pipeline_definition: PipelineDefinition,
     detector_results: list[DetectionResponse],
     config: PipelineConfigRequest,
-    run_classifier: RunClassifier,
-    algorithms_used: dict[str, AlgorithmConfigResponse] | None = None,
+    run_pipeline_stage: PipelineStageRunner,
 ) -> list[DetectionResponse]:
-    """Run each intermediate gate, then the terminal classifier, and return the
+    """Run every pipeline stage after the detector, in order, and return the
     detections to report.
 
-    This is the classification engine for both the /process path and the
-    worker, so the two paths cannot drift. Only how one classifier runs differs
-    between them, and ``run_classifier`` supplies that. Each classifier receives
-    its per-request options from ``stage_options``.
+    This is the engine for both the /process path and the worker, so the two
+    paths cannot drift. Only how one pipeline stage runs differs between them,
+    and ``run_pipeline_stage`` supplies that. Each algorithm receives its
+    per-request options from ``pipeline_stage_options``.
 
-    Stages annotate the detections they are handed in place, and the gate split
-    routes each detection by its own top label from that gate:
+    Algorithms annotate the detections they are handed in place, and a filter
+    routes each detection by its own top label from that filter:
 
-    * a detection in the gate's ``pass_labels`` goes on to the next stage;
-    * any other labelled detection is returned with the gate's label, marked
+    * a detection in the filter's ``pass_labels`` goes on to the next pipeline
+      stage;
+    * any other labelled detection is returned with the filter's label, marked
       non-terminal;
-    * a detection the gate did not label (its crop could not be read) is left
+    * a detection the filter did not label (its crop could not be read) is left
       out, with a warning.
 
-    The terminal stage's ``results`` are returned as they are. When
-    ``algorithms_used`` is given, it is filled in place with each stage's
-    algorithm description.
+    The terminal pipeline stage's detections are returned as they are.
     """
-    num_pre_filter = len(detector_results)
     detections_to_return: list[DetectionResponse] = []
-    # Detections that survive every gate so far and continue to the next stage.
-    detections_for_next_stage: list[DetectionResponse] = detector_results
+    detections_for_next_pipeline_stage = detector_results
 
-    for stage in pipeline.intermediates:
-        gate = run_classifier(
-            classifier_class=stage.classifier,
-            detections=detections_for_next_stage,
-            terminal=False,
-            options=stage_options(config, terminal=False),
+    for pipeline_stage in pipeline_definition.classifier_stages:
+        algorithm_key = pipeline_stage.algorithm.get_key()
+        processed_detections = run_pipeline_stage(
+            algorithm_class=pipeline_stage.algorithm,
+            detections=detections_for_next_pipeline_stage,
+            options=pipeline_stage_options(config, pipeline_stage),
         )
-        if algorithms_used is not None:
-            algorithms_used[gate.get_key()] = make_algorithm_response(gate)
+        if pipeline_stage.terminal:
+            logger.info(
+                f"{algorithm_key}: classified {len(processed_detections)} of "
+                f"{len(detector_results)} detections as the terminal pipeline stage"
+            )
+            detections_to_return += processed_detections
+            continue
 
-        passing: list[DetectionResponse] = []
-        non_passing: list[DetectionResponse] = []
+        passed_detections: list[DetectionResponse] = []
+        rejected_detections: list[DetectionResponse] = []
         num_unlabelled = 0
-        for detection in gate.results:
-            top_label = top_label_for_algorithm(detection, gate.get_key())
+        for detection in processed_detections:
+            top_label = top_label_for_algorithm(detection, algorithm_key)
             if top_label is None:
                 num_unlabelled += 1
-            elif top_label in stage.pass_labels:
-                passing.append(detection)
+            elif top_label in pipeline_stage.pass_labels:
+                passed_detections.append(detection)
             else:
-                non_passing.append(detection)
+                rejected_detections.append(detection)
         if num_unlabelled:
             logger.warning(
-                f"{gate.name}: left out {num_unlabelled} detections that it did "
-                "not classify"
+                f"{algorithm_key}: left out {num_unlabelled} detections that it "
+                "did not classify"
             )
         logger.info(
-            f"{gate.name}: {len(passing)} of {len(gate.results)} detections "
-            f"passed the {stage.pass_labels} gate"
+            f"{algorithm_key}: {len(passed_detections)} of "
+            f"{len(processed_detections)} detections passed the filter "
+            f"{pipeline_stage.pass_labels}"
         )
-        detections_to_return += non_passing
-        detections_for_next_stage = passing
+        detections_to_return += rejected_detections
+        detections_for_next_pipeline_stage = passed_detections
 
-    logger.info(
-        f"Sending {len(detections_for_next_stage)} of {num_pre_filter} "
-        "detections to the terminal classifier"
-    )
-
-    classifier = run_classifier(
-        classifier_class=pipeline.terminal,
-        detections=detections_for_next_stage,
-        terminal=True,
-        options=stage_options(config, terminal=True),
-    )
-    if algorithms_used is not None:
-        algorithms_used[classifier.get_key()] = make_algorithm_response(classifier)
-
-    detections_to_return += classifier.results
     return detections_to_return
 
 
 def detect_from_urls(
-    pipeline: PipelineDefinition,
+    pipeline_definition: PipelineDefinition,
     source_images: list[SourceImage],
-    algorithms_used: dict[str, AlgorithmConfigResponse],
 ) -> list[DetectionResponse]:
     """Run the pipeline's detector on the /process path, reading each source
-    image from its URL, and return its detections. ``algorithms_used`` is filled
-    in place.
+    image from its URL, and return its detections.
     """
-    detector: APIObjectDetector = pipeline.detector(
+    detector: APIObjectDetector = pipeline_definition.detector(
         source_images=source_images,
         batch_size=settings.localization_batch_size,
         num_workers=settings.num_workers,
         # single=True if len(source_images) == 1 else False,
         single=True,  # @TODO solve issues with reading images in multiprocessing
     )
-    detector_results = detector.run()
-    algorithms_used[detector.get_key()] = make_algorithm_response(detector)
-    return detector_results
+    return detector.run()

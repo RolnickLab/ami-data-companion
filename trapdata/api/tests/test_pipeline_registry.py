@@ -1,17 +1,17 @@
-"""Unit tests for pipeline definitions and the classification stage engine.
+"""Unit tests for the pipeline registry and the engine that runs pipeline stages.
 
-The model stages are stubbed, so no test loads detector or classifier weights.
+The algorithms are stubbed, so no test loads detector or classifier weights.
 The tests pin these rules:
 
-* the /info builder emits one algorithm per stage, and each pipeline is
-  advertised under a name an operator can tell apart from the others;
-* the registry check rejects a stage that is not an API wrapper class;
-* each stage annotates the detections it is handed, and the engine routes each
-  detection by its own label;
-* a gate returns the detections it rejects with its own label marked
+* each pipeline is advertised under a name an operator can tell apart from the
+  others, taken from the pipeline or its terminal algorithm;
+* the registry check rejects a pipeline stage that is not an API wrapper class;
+* each algorithm annotates the detections it is handed, and the engine routes
+  each detection by its own label;
+* a filter returns the detections it rejects with its own label marked
   non-terminal, and leaves out the detections it did not classify;
-* per-request options reach the stages through ``stage_options``;
-* the /process path and the worker run classifiers with the same result.
+* per-request options reach the algorithms through ``pipeline_stage_options``;
+* the /process path and the worker run pipeline stages with the same result.
 """
 
 import datetime
@@ -23,7 +23,7 @@ from trapdata.antenna import worker
 from trapdata.api import pipelines
 from trapdata.api.models.classification import APIMothClassifier, MothClassifierGlobal
 from trapdata.api.models.localization import APIMothDetector, APIObjectDetector
-from trapdata.api.pipelines import PIPELINE_CHOICES, run_classification_stages
+from trapdata.api.pipelines import PIPELINE_CHOICES, run_pipeline_stages
 from trapdata.api.schemas import (
     AlgorithmReference,
     BoundingBox,
@@ -36,7 +36,7 @@ from trapdata.ml.models.localization import (
     MothObjectDetector_FasterRCNN_2023,
     ObjectDetector,
 )
-from trapdata.ml.pipeline_definition import IntermediateStage, PipelineDefinition
+from trapdata.ml.pipeline_definition import PipelineDefinition, PipelineStage
 
 # ---------------------------------------------------------------------------
 # Stub stages
@@ -53,8 +53,8 @@ def _make_detection(detection_id: str) -> DetectionResponse:
     )
 
 
-class _StubStage(APIMothClassifier):
-    """A classifier stage that loads no weights.
+class _StubClassifier(APIMothClassifier):
+    """A classifier that loads no weights.
 
     It works on both paths. The /process path constructs it and
     calls ``run``; the worker path calls ``reset``, ``predict_batch``,
@@ -65,13 +65,13 @@ class _StubStage(APIMothClassifier):
     crop's image cannot be opened.
     """
 
-    name = "Stub stage"
-    description = "stub stage"
-    weights_path = "https://example.invalid/stage.pt"
+    name = "Stub classifier"
+    description = "stub classifier"
+    weights_path = "https://example.invalid/classifier.pt"
     labels_path = None
     category_map: dict = {}
 
-    algorithm_key = "stub_stage"
+    key = "stub_classifier"
     labels: dict[str, str] = {}
     unread_ids: frozenset[str] = frozenset()
 
@@ -81,9 +81,6 @@ class _StubStage(APIMothClassifier):
         self.results: list[DetectionResponse] = []
         for key, value in kwargs.items():
             setattr(self, key, value)
-
-    def get_key(self) -> str:
-        return self.algorithm_key
 
     def _label(self, detection: DetectionResponse) -> None:
         detection.classifications = [
@@ -137,8 +134,7 @@ class _StubDetector(APIObjectDetector, ObjectDetector):
     def __init__(self, source_images=(), **kwargs):
         self.results: list[DetectionResponse] = []
 
-    def get_key(self) -> str:
-        return "stub-detector"
+    key = "stub-detector"
 
     def predict_batch(self, images):
         return list(images)
@@ -155,38 +151,43 @@ class _StubDetector(APIObjectDetector, ObjectDetector):
                 )
 
 
-def _gate(key: str, labels: dict[str, str], **attrs) -> type[_StubStage]:
+def _stub_filter(key: str, labels: dict[str, str], **attrs) -> type[_StubClassifier]:
     return type(
-        f"Gate_{key}", (_StubStage,), {"algorithm_key": key, "labels": labels, **attrs}
+        f"Filter_{key}", (_StubClassifier,), {"key": key, "labels": labels, **attrs}
     )
 
 
-def _terminal(labels: dict[str, str], **attrs) -> type[_StubStage]:
+def _stub_terminal(labels: dict[str, str], **attrs) -> type[_StubClassifier]:
     return type(
-        "Terminal",
-        (_StubStage,),
-        {"algorithm_key": "species", "labels": labels, **attrs},
+        "Terminal", (_StubClassifier,), {"key": "species", "labels": labels, **attrs}
     )
 
 
-def _pipeline(
-    gate: type[_StubStage], terminal: type[_StubStage], pass_labels=("pass",), **kwargs
+def _stub_pipeline_definition(
+    filter_algorithm: type[_StubClassifier],
+    terminal_algorithm: type[_StubClassifier],
+    pass_labels=("pass",),
+    **kwargs,
 ) -> PipelineDefinition:
     return PipelineDefinition(
-        detector=_StubDetector,
-        terminal=terminal,
-        intermediates=(IntermediateStage(classifier=gate, pass_labels=pass_labels),),
+        (
+            PipelineStage(_StubDetector),
+            PipelineStage(filter_algorithm, pass_labels=pass_labels),
+            PipelineStage(terminal_algorithm, terminal=True),
+        ),
         **kwargs,
     )
 
 
-def _run_process_engine(pipeline, detections, config=None):
-    """Run the engine as the /process path does."""
-    return run_classification_stages(
-        pipeline=pipeline,
+def _run_like_process(pipeline_definition, detections, config=None):
+    """Run the pipeline stages after the detector as the /process path does."""
+    return run_pipeline_stages(
+        pipeline_definition=pipeline_definition,
         detector_results=detections,
         config=config or PipelineConfigRequest(),
-        run_classifier=pipelines.make_run_classifier_from_urls(source_images=[]),
+        run_pipeline_stage=pipelines.make_pipeline_stage_runner_from_urls(
+            source_images=[]
+        ),
     )
 
 
@@ -202,29 +203,43 @@ def _labels(detection: DetectionResponse) -> dict[str, tuple[str, bool]]:
 # ---------------------------------------------------------------------------
 
 
-def test_config_response_name_comes_from_the_pipeline_or_its_terminal():
+def test_config_response_name_comes_from_the_pipeline_or_its_stub_terminal():
     """A pipeline's own name and description are advertised when set; otherwise
-    the terminal classifier's are."""
-    gate, terminal = _gate("gate", {}), _terminal({})
+    the terminal algorithm's are. The builder lists one algorithm per pipeline
+    stage."""
+    filter_algorithm, terminal_algorithm = _stub_filter("filter", {}), _stub_terminal(
+        {}
+    )
 
     named = pipelines.make_pipeline_config_response(
-        _pipeline(gate, terminal, name="Custom name", description="Custom text"),
+        _stub_pipeline_definition(
+            filter_algorithm,
+            terminal_algorithm,
+            name="Custom name",
+            description="Custom text",
+        ),
         slug="stub",
     )
     unnamed = pipelines.make_pipeline_config_response(
-        _pipeline(gate, terminal), slug="stub"
+        _stub_pipeline_definition(filter_algorithm, terminal_algorithm), slug="stub"
     )
 
     assert (named.name, named.description) == ("Custom name", "Custom text")
-    assert (unnamed.name, unnamed.description) == (terminal.name, terminal.description)
+    assert (unnamed.name, unnamed.description) == (
+        terminal_algorithm.name,
+        terminal_algorithm.description,
+    )
+    assert [a.key for a in unnamed.algorithms] == ["stub-detector", "filter", "species"]
 
 
 def test_every_pipeline_advertises_a_distinct_name():
     """Two pipelines with the same advertised name look identical in the
     platform's picker. Reads class attributes only, so no weights load."""
     slug_by_name: dict[str, str] = {}
-    for slug, pipeline in PIPELINE_CHOICES.items():
-        advertised = pipeline.name or pipeline.terminal.name
+    for slug, pipeline_definition in PIPELINE_CHOICES.items():
+        advertised = (
+            pipeline_definition.name or pipeline_definition.stages[-1].algorithm.name
+        )
         assert advertised not in slug_by_name, (
             f"{slug!r} and {slug_by_name[advertised]!r} both advertise the name "
             f"{advertised!r}; set PipelineDefinition.name on one of them"
@@ -241,109 +256,124 @@ def test_registry_check_requires_api_wrapper_classes():
     """A registry entry built from ML-layer classes alone is rejected with a
     message that names the API class to subclass."""
     ml_detector = PipelineDefinition(
-        detector=MothObjectDetector_FasterRCNN_2023, terminal=MothClassifierGlobal
+        (
+            PipelineStage(MothObjectDetector_FasterRCNN_2023),
+            PipelineStage(MothClassifierGlobal, terminal=True),
+        )
     )
     with pytest.raises(TypeError, match="APIObjectDetector"):
-        pipelines._require_api_stage_classes("ml_detector", ml_detector)
+        pipelines._require_api_pipeline_stage_classes("ml_detector", ml_detector)
 
     ml_classifier = PipelineDefinition(
-        detector=APIMothDetector, terminal=GlobalMothSpeciesClassifier
+        (
+            PipelineStage(APIMothDetector),
+            PipelineStage(GlobalMothSpeciesClassifier, terminal=True),
+        )
     )
     with pytest.raises(TypeError, match="APIMothClassifier"):
-        pipelines._require_api_stage_classes("ml_classifier", ml_classifier)
+        pipelines._require_api_pipeline_stage_classes("ml_classifier", ml_classifier)
 
 
 # ---------------------------------------------------------------------------
-# Stage engine
+# Engine
 # ---------------------------------------------------------------------------
 
 
 def test_each_detection_keeps_its_own_labels():
     """Rejected detections in the middle of the batch do not move labels onto
-    their neighbours. A rejected detection comes back with the gate's label only,
-    marked non-terminal, with the gate's scores as the gate returned them. A
-    passed detection the terminal classifier could not read is returned with its
-    gate label only."""
-    gate = _gate(
-        "gate",
+    their neighbours. A rejected detection comes back with the filter's label
+    only, marked non-terminal, with the filter's scores as it returned them. A
+    passed detection the terminal algorithm could not read is returned with its
+    filter label only."""
+    filter_algorithm = _stub_filter(
+        "filter",
         {"d0": "pass", "d1": "reject-1", "d2": "pass", "d3": "reject-3", "d4": "pass"},
     )
-    terminal = _terminal(
+    terminal_algorithm = _stub_terminal(
         {"d0": "Species A", "d2": "Species C", "d4": "Species E"},
         unread_ids=frozenset({"d2"}),
     )
 
-    returned = _run_process_engine(
-        _pipeline(gate, terminal), [_make_detection(f"d{i}") for i in range(5)]
+    returned = _run_like_process(
+        _stub_pipeline_definition(filter_algorithm, terminal_algorithm),
+        [_make_detection(f"d{i}") for i in range(5)],
     )
     by_id = {d.source_image_id: _labels(d) for d in returned}
 
     assert sorted(by_id) == ["d0", "d1", "d2", "d3", "d4"]
     assert len(returned) == 5
-    assert by_id["d0"] == {"gate": ("pass", False), "species": ("Species A", True)}
-    assert by_id["d1"] == {"gate": ("reject-1", False)}
-    assert by_id["d2"] == {"gate": ("pass", False)}
-    assert by_id["d3"] == {"gate": ("reject-3", False)}
-    assert by_id["d4"] == {"gate": ("pass", False), "species": ("Species E", True)}
+    assert by_id["d0"] == {"filter": ("pass", False), "species": ("Species A", True)}
+    assert by_id["d1"] == {"filter": ("reject-1", False)}
+    assert by_id["d2"] == {"filter": ("pass", False)}
+    assert by_id["d3"] == {"filter": ("reject-3", False)}
+    assert by_id["d4"] == {"filter": ("pass", False), "species": ("Species E", True)}
     [rejected] = next(d for d in returned if d.source_image_id == "d1").classifications
     assert rejected.scores == [1.0]
 
 
-def test_gate_leaves_out_detections_it_did_not_classify():
-    """A detection the gate did not label (its crop's image could not be opened)
-    is neither passed on nor returned, as for the binary moth filter."""
-    gate = _gate("gate", {"d0": "pass", "d1": "pass"}, unread_ids=frozenset({"d1"}))
-    terminal = _terminal({"d0": "Species A", "d1": "Species B"})
+def test_filter_leaves_out_detections_it_did_not_classify():
+    """A detection the filter did not label (its crop's image could not be
+    opened) is neither passed on nor returned, as for the binary moth filter."""
+    filter_algorithm = _stub_filter(
+        "filter", {"d0": "pass", "d1": "pass"}, unread_ids=frozenset({"d1"})
+    )
+    terminal_algorithm = _stub_terminal({"d0": "Species A", "d1": "Species B"})
 
-    returned = _run_process_engine(
-        _pipeline(gate, terminal), [_make_detection("d0"), _make_detection("d1")]
+    returned = _run_like_process(
+        _stub_pipeline_definition(filter_algorithm, terminal_algorithm),
+        [_make_detection("d0"), _make_detection("d1")],
     )
 
     assert [d.source_image_id for d in returned] == ["d0"]
 
 
-def test_request_options_reach_every_stage_through_stage_options():
-    """The terminal classifier receives ``example_config_param``; a gate
-    receives no options."""
-    received: dict[str, dict] = {}
-    run_from_urls = pipelines.make_run_classifier_from_urls(source_images=[])
+def test_request_options_reach_every_pipeline_stage_through_one_function():
+    """``pipeline_stage_options`` gives every algorithm its ``terminal`` flag and
+    gives the terminal algorithm ``example_config_param``."""
+    received_options: dict[str, dict] = {}
+    run_from_urls = pipelines.make_pipeline_stage_runner_from_urls(source_images=[])
 
-    def recording_run_classifier(*, classifier_class, detections, terminal, options):
-        received[classifier_class.algorithm_key] = options
+    def recording_run_pipeline_stage(*, algorithm_class, detections, options):
+        received_options[algorithm_class.get_key()] = options
         return run_from_urls(
-            classifier_class=classifier_class,
-            detections=detections,
-            terminal=terminal,
-            options=options,
+            algorithm_class=algorithm_class, detections=detections, options=options
         )
 
-    run_classification_stages(
-        pipeline=_pipeline(_gate("gate", {"d0": "pass"}), _terminal({"d0": "x"})),
+    run_pipeline_stages(
+        pipeline_definition=_stub_pipeline_definition(
+            _stub_filter("filter", {"d0": "pass"}), _stub_terminal({"d0": "x"})
+        ),
         detector_results=[_make_detection("d0")],
         config=PipelineConfigRequest(example_config_param=3),
-        run_classifier=recording_run_classifier,
+        run_pipeline_stage=recording_run_pipeline_stage,
     )
 
-    assert received == {"gate": {}, "species": {"example_config_param": 3}}
+    assert received_options == {
+        "filter": {"terminal": False},
+        "species": {"terminal": True, "example_config_param": 3},
+    }
 
 
 def test_process_and_worker_paths_classify_with_the_same_result():
-    """The /process path (construct each classifier, then ``run``) and the worker
-    path (preloaded models over image tensors) return the same detections
+    """The /process path (construct each algorithm, then ``run``) and the worker
+    path (preloaded algorithms over image tensors) return the same detections
     with the same labels and terminal flags."""
     labels = {"d0": "pass", "d1": "reject", "d2": "pass"}
-    pipeline = _pipeline(
-        _gate("gate", labels), _terminal({"d0": "Species A", "d2": "Species C"})
+    pipeline_definition = _stub_pipeline_definition(
+        _stub_filter("filter", labels),
+        _stub_terminal({"d0": "Species A", "d2": "Species C"}),
     )
     ids = list(labels)
 
-    from_process = _run_process_engine(pipeline, [_make_detection(i) for i in ids])
-    from_worker = run_classification_stages(
-        pipeline=pipeline,
+    from_process = _run_like_process(
+        pipeline_definition, [_make_detection(i) for i in ids]
+    )
+    from_worker = run_pipeline_stages(
+        pipeline_definition=pipeline_definition,
         detector_results=[_make_detection(i) for i in ids],
         config=PipelineConfigRequest(),
-        run_classifier=worker.make_run_classifier_from_tensors(
-            worker._build_stage_models(pipeline),
+        run_pipeline_stage=worker.make_pipeline_stage_runner_from_tensors(
+            worker._build_pipeline_algorithms(pipeline_definition),
             {i: torch.zeros(3, 16, 16) for i in ids},
         ),
     )
@@ -364,9 +394,11 @@ def test_worker_batch_splits_binary_labels_with_stub_models():
     """With stub models, ``_process_batch`` posts a non-moth detection with only
     its non-terminal binary label, and a moth detection with the non-terminal
     binary label plus the terminal species label."""
-    binary = _gate("binary", {"img0": "moth", "img1": "nonmoth", "img2": "moth"})
-    species = _terminal({"img0": "Species A", "img2": "Species B"})
-    pipeline_def = _pipeline(binary, species, pass_labels=("moth",))
+    pipeline_definition = _stub_pipeline_definition(
+        _stub_filter("binary", {"img0": "moth", "img1": "nonmoth", "img2": "moth"}),
+        _stub_terminal({"img0": "Species A", "img2": "Species B"}),
+        pass_labels=("moth",),
+    )
     image_ids = ["img0", "img1", "img2"]
     batch = {
         "images": [torch.zeros(3, 16, 16) for _ in image_ids],
@@ -380,8 +412,8 @@ def test_worker_batch_splits_binary_labels_with_stub_models():
         batch,
         0,
         _StubDetector(),
-        worker._build_stage_models(pipeline_def),
-        pipeline_def,
+        worker._build_pipeline_algorithms(pipeline_definition),
+        pipeline_definition,
         "quebec_vermont_moths_2023",
     )
 

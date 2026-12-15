@@ -19,8 +19,8 @@ from trapdata.api.models.classification import APIMothClassifier
 from trapdata.api.models.localization import APIObjectDetector
 from trapdata.api.pipelines import (
     PIPELINE_CHOICES,
-    RunClassifier,
-    run_classification_stages,
+    PipelineStageRunner,
+    run_pipeline_stages,
 )
 from trapdata.api.schemas import (
     DetectionResponse,
@@ -137,47 +137,41 @@ def _worker_loop(gpu_id: int, pipelines: list[str]):
             time.sleep(SLEEP_TIME_SECONDS)
 
 
-def _build_stage_models(
-    pipeline_def: PipelineDefinition,
+def _build_pipeline_algorithms(
+    pipeline_definition: PipelineDefinition,
 ) -> dict[type[InferenceBaseClass], APIMothClassifier]:
-    """Instantiate every classification stage of ``pipeline_def`` once so the
+    """Load the algorithm of every pipeline stage after the detector once, so the
     per-batch loop reuses the loaded weights instead of reloading a model for
-    each batch. Intermediate gates are built non-terminal and the terminal
-    classifier terminal, matching the labels the /process path assigns.
-
-    Keyed by classifier class, which PipelineDefinition keeps unique within a
-    pipeline.
+    each batch. Keyed by algorithm class, which PipelineDefinition keeps unique
+    within a pipeline.
     """
-    stage_models: dict[type[InferenceBaseClass], APIMothClassifier] = {}
-    for stage in pipeline_def.intermediates:
-        stage_models[stage.classifier] = stage.classifier(
-            source_images=[], detections=[], terminal=False
+    return {
+        pipeline_stage.algorithm: pipeline_stage.algorithm(
+            source_images=[], detections=[], terminal=pipeline_stage.terminal
         )
-    stage_models[pipeline_def.terminal] = pipeline_def.terminal(
-        source_images=[], detections=[], terminal=True
-    )
-    return stage_models
+        for pipeline_stage in pipeline_definition.classifier_stages
+    }
 
 
 def _classify_detections_from_tensors(
-    classifier: APIMothClassifier,
+    algorithm: APIMothClassifier,
     detections: list[DetectionResponse],
     image_tensors: dict[str, torch.Tensor],
-) -> APIMothClassifier:
+) -> list[DetectionResponse]:
     """Run one classifier over crops taken from the already-loaded image
-    tensors, annotating each detection in place, and return the classifier with
-    its ``results`` set to the detections it classified.
+    tensors, annotating each detection in place, and return the detections it
+    classified.
 
     This is the worker's counterpart to ``APIMothClassifier.run()``. It slices
     each crop from the in-memory tensors the dataloader already produced, so the
     worker does not download each image a second time.
 
     A detection whose bbox has zero width or height in pixels cannot be cropped.
-    It is logged and left out of ``results``, so it is not returned as a bare
-    box.
+    It is logged and left out of the returned list, so it is not returned as a
+    bare box.
     """
-    classifier.reset(detections)
-    transforms = classifier.get_transforms()
+    algorithm.reset(detections)
+    transforms = algorithm.get_transforms()
 
     crops = []
     valid_indices = []
@@ -188,7 +182,7 @@ def _classify_detections_from_tensors(
         x1, x2 = int(bbox.x1), int(bbox.x2)
         if y1 >= y2 or x1 >= x2:
             logger.warning(
-                f"Skipping {classifier.name} detection {idx} with invalid bbox: "
+                f"Skipping {algorithm.get_key()} detection {idx} with invalid bbox: "
                 f"({x1},{y1})->({x2},{y2})"
             )
             continue
@@ -198,45 +192,43 @@ def _classify_detections_from_tensors(
 
     if crops:
         batched_crops = torch.stack(crops)
-        predictions_batch = classifier.predict_batch(batched_crops)
-        predictions_batch = classifier.post_process_batch(predictions_batch)
+        predictions_batch = algorithm.predict_batch(batched_crops)
+        predictions_batch = algorithm.post_process_batch(predictions_batch)
         for crop_i, idx in enumerate(valid_indices):
             detection = detections[idx]
-            classifier.update_detection_classification(
+            algorithm.update_detection_classification(
                 seconds_per_item=0,
                 image_id=detection.source_image_id,
                 detection_idx=idx,
                 predictions=predictions_batch[crop_i],
             )
 
-    classifier.results = [detections[idx] for idx in valid_indices]
-    return classifier
+    return [detections[idx] for idx in valid_indices]
 
 
-def make_run_classifier_from_tensors(
-    stage_models: dict[type[InferenceBaseClass], APIMothClassifier],
+def make_pipeline_stage_runner_from_tensors(
+    pipeline_algorithms: dict[type[InferenceBaseClass], APIMothClassifier],
     image_tensors: dict[str, torch.Tensor],
-) -> RunClassifier:
-    """Return the function that runs one classifier on the worker path. It reuses
-    the preloaded model and slices each crop from the batch's image tensors.
+) -> PipelineStageRunner:
+    """Return the function that runs one pipeline stage on the worker path. It
+    reuses the preloaded algorithm and slices each crop from the batch's image
+    tensors.
     """
 
-    def run_classifier(
+    def run_pipeline_stage(
         *,
-        classifier_class: type[InferenceBaseClass],
+        algorithm_class: type[InferenceBaseClass],
         detections: list[DetectionResponse],
-        terminal: bool,
         options: dict[str, typing.Any],
-    ) -> APIMothClassifier:
-        classifier = stage_models[classifier_class]
-        classifier.terminal = terminal
+    ) -> list[DetectionResponse]:
+        algorithm = pipeline_algorithms[algorithm_class]
         # A model constructor stores keyword options as attributes, so the
-        # preloaded model receives them the same way.
-        for name, value in options.items():
-            setattr(classifier, name, value)
-        return _classify_detections_from_tensors(classifier, detections, image_tensors)
+        # preloaded algorithm receives them the same way.
+        for option_name, option_value in options.items():
+            setattr(algorithm, option_name, option_value)
+        return _classify_detections_from_tensors(algorithm, detections, image_tensors)
 
-    return run_classifier
+    return run_pipeline_stage
 
 
 def _detect_from_tensors(
@@ -269,15 +261,15 @@ def _process_batch(
     batch: dict,
     batch_num: int,
     detector: APIObjectDetector,
-    stage_models: dict[type[InferenceBaseClass], APIMothClassifier],
-    pipeline_def: PipelineDefinition,
+    pipeline_algorithms: dict[type[InferenceBaseClass], APIMothClassifier],
+    pipeline_definition: PipelineDefinition,
     pipeline: str,
 ) -> tuple[int, int, list[AntennaTaskResult], float, float]:
     """Process a single batch of images through the pipeline's stages.
 
-    The detector comes from ``pipeline_def.detector``, and the gates and the
-    terminal classifier run through ``run_classification_stages``, the same
-    engine the /process path uses.
+    The detector comes from ``pipeline_definition.detector``, and every later
+    pipeline stage runs through ``run_pipeline_stages``, the same engine the
+    /process path uses.
 
     All large intermediates (image_tensors, crops, batched_crops, image_detections)
     are local to this function and freed by Python's reference counting when it
@@ -287,9 +279,9 @@ def _process_batch(
         batch: Dictionary with images, image_ids, reply_subjects, image_urls, failed_items
         batch_num: 0-based batch index (for logging)
         detector: The pipeline's detector instance (reset before call)
-        stage_models: Preloaded classifier stage instances keyed by class, one per
-            intermediate gate plus the terminal classifier (see _build_stage_models)
-        pipeline_def: The pipeline's stage definition driving detection/classification
+        pipeline_algorithms: Preloaded algorithms of the pipeline stages after the
+            detector, keyed by class (see _build_pipeline_algorithms)
+        pipeline_definition: The pipeline's stages
         pipeline: Pipeline slug for response payload
 
     Returns:
@@ -326,12 +318,12 @@ def _process_batch(
         image_tensors = dict(zip(image_ids, images, strict=True))
 
         classify_start = datetime.datetime.now()
-        detections_to_return = run_classification_stages(
-            pipeline=pipeline_def,
+        detections_to_return = run_pipeline_stages(
+            pipeline_definition=pipeline_definition,
             detector_results=detector_results,
             config=PipelineConfigRequest(),
-            run_classifier=make_run_classifier_from_tensors(
-                stage_models, image_tensors
+            run_pipeline_stage=make_pipeline_stage_runner_from_tensors(
+                pipeline_algorithms, image_tensors
             ),
         )
         classify_time = (datetime.datetime.now() - classify_start).total_seconds()
@@ -429,12 +421,11 @@ def _process_job(
         settings=settings,
     )
     detector: APIObjectDetector | None = None
-    stage_models: dict[type[InferenceBaseClass], APIMothClassifier] = {}
+    pipeline_algorithms: dict[type[InferenceBaseClass], APIMothClassifier] = {}
 
-    # Every stage (detector, gate(s), terminal) comes from the pipeline's
-    # definition and runs through the shared stage engine, so the worker has no
-    # per-pipeline branching.
-    pipeline_def = PIPELINE_CHOICES[pipeline]
+    # Every pipeline stage comes from the pipeline's definition and runs through
+    # the shared engine, so the worker has no per-pipeline branching.
+    pipeline_definition = PIPELINE_CHOICES[pipeline]
 
     if device is None:
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -468,13 +459,12 @@ def _process_job(
                 logger.warning(f"Batch {i + 1} is empty, skipping")
                 continue
 
-            # Defer instantiation of poster, detector and classifier stages until
-            # we have data, so an empty job loads no model weights. Every stage
-            # (detector, gate(s), terminal) comes from the pipeline definition and
-            # is loaded once here, then reused across batches.
+            # Defer loading the poster and the algorithms until there is data, so
+            # an empty job loads no model weights. Each algorithm is loaded once
+            # here, then reused across batches.
             if detector is None:
-                detector = pipeline_def.detector(source_images=[])
-                stage_models = _build_stage_models(pipeline_def)
+                detector = pipeline_definition.detector(source_images=[])
+                pipeline_algorithms = _build_pipeline_algorithms(pipeline_definition)
                 result_poster = ResultPoster(max_pending=MAX_PENDING_POSTS)
 
             assert detector is not None, "Detector not initialized"
@@ -486,8 +476,8 @@ def _process_job(
                 batch,
                 i,
                 detector,
-                stage_models,
-                pipeline_def,
+                pipeline_algorithms,
+                pipeline_definition,
                 pipeline,
             )
             items += n_items

@@ -90,7 +90,7 @@ def get_pipeline_class(
     Returns:
         APIMothClassifier class for the specified pipeline
     """
-    return PIPELINE_CHOICES[slug].terminal
+    return PIPELINE_CHOICES[slug].stages[-1].algorithm
 
 
 @contextmanager
