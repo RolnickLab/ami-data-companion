@@ -153,59 +153,6 @@ def _build_pipeline_algorithms(
     }
 
 
-def _classify_detections_from_tensors(
-    algorithm: APIMothClassifier,
-    detections: list[DetectionResponse],
-    image_tensors: dict[str, torch.Tensor],
-) -> list[DetectionResponse]:
-    """Run one classifier over crops taken from the already-loaded image
-    tensors, annotating each detection in place, and return the detections it
-    classified.
-
-    This is the worker's counterpart to ``APIMothClassifier.run()``. It slices
-    each crop from the in-memory tensors the dataloader already produced, so the
-    worker does not download each image a second time.
-
-    A detection whose bbox has zero width or height in pixels cannot be cropped.
-    It is logged and left out of the returned list, so it is not returned as a
-    bare box.
-    """
-    algorithm.reset(detections)
-    transforms = algorithm.get_transforms()
-
-    crops = []
-    valid_indices = []
-    for idx, detection in enumerate(detections):
-        image_tensor = image_tensors[detection.source_image_id]
-        bbox = detection.bbox
-        y1, y2 = int(bbox.y1), int(bbox.y2)
-        x1, x2 = int(bbox.x1), int(bbox.x2)
-        if y1 >= y2 or x1 >= x2:
-            logger.warning(
-                f"Skipping {algorithm.get_key()} detection {idx} with invalid bbox: "
-                f"({x1},{y1})->({x2},{y2})"
-            )
-            continue
-        crop = image_tensor[:, y1:y2, x1:x2]
-        crops.append(transforms(crop))
-        valid_indices.append(idx)
-
-    if crops:
-        batched_crops = torch.stack(crops)
-        predictions_batch = algorithm.predict_batch(batched_crops)
-        predictions_batch = algorithm.post_process_batch(predictions_batch)
-        for crop_i, idx in enumerate(valid_indices):
-            detection = detections[idx]
-            algorithm.update_detection_classification(
-                seconds_per_item=0,
-                image_id=detection.source_image_id,
-                detection_idx=idx,
-                predictions=predictions_batch[crop_i],
-            )
-
-    return [detections[idx] for idx in valid_indices]
-
-
 def make_pipeline_stage_runner_from_tensors(
     pipeline_algorithms: dict[type[InferenceBaseClass], APIMothClassifier],
     image_tensors: dict[str, torch.Tensor],
@@ -226,37 +173,9 @@ def make_pipeline_stage_runner_from_tensors(
         # preloaded algorithm receives them the same way.
         for option_name, option_value in options.items():
             setattr(algorithm, option_name, option_value)
-        return _classify_detections_from_tensors(
-            algorithm=algorithm, detections=detections, image_tensors=image_tensors
-        )
+        return algorithm.classify(detections=detections, image_tensors=image_tensors)
 
     return run_pipeline_stage
-
-
-def _detect_from_tensors(
-    detector: APIObjectDetector,
-    images: list[torch.Tensor],
-    image_ids: list[str],
-) -> tuple[int, list[DetectionResponse]]:
-    """Run the pipeline's detector on the worker path, over one batch of image
-    tensors already in memory. Returns the number of images the detector
-    processed and the detections it found.
-    """
-    # output is dict of "boxes", "labels", "scores"
-    batch_output = []
-    if len(images) > 0:
-        batch_output = detector.predict_batch(images)
-
-    n_items = len(batch_output)
-    batch_output = list(detector.post_process_batch(batch_output))
-
-    # TODO CGJS: Add seconds per item calculation for both detector and classifier
-    detector.save_results(
-        item_ids=image_ids,
-        batch_output=batch_output,
-        seconds_per_item=0,
-    )
-    return n_items, detector.results
 
 
 def _process_batch(
@@ -281,7 +200,7 @@ def _process_batch(
     Args:
         batch: Dictionary with images, image_ids, reply_subjects, image_urls, failed_items
         batch_num: 0-based batch index (for logging)
-        detector: The pipeline's detector instance (reset before call)
+        detector: The pipeline's loaded detector
         pipeline_algorithms: Preloaded algorithms of the pipeline stages after the
             detector, keyed by class (see _build_pipeline_algorithms)
         pipeline_definition: The pipeline to run
@@ -315,9 +234,8 @@ def _process_batch(
         if isinstance(image_ids, (np.ndarray, torch.Tensor)):
             image_ids = image_ids.tolist()
 
-        n_items, detector_results = _detect_from_tensors(
-            detector=detector, images=images, image_ids=image_ids
-        )
+        detector_results = detector.detect(images=images, image_ids=image_ids)
+        n_items = len(images)
         detect_time = (datetime.datetime.now() - batch_start_time).total_seconds()
 
         image_tensors = dict(zip(image_ids, images, strict=True))
@@ -476,7 +394,6 @@ def _process_job(
 
             assert detector is not None, "Detector not initialized"
             assert result_poster is not None, "ResultPoster not initialized"
-            detector.reset([])
             did_work = True
 
             n_items, n_detections, batch_results, det_time, cls_time = _process_batch(

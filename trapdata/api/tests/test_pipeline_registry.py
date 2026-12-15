@@ -407,6 +407,17 @@ def test_process_and_worker_paths_classify_with_the_same_result():
 # ---------------------------------------------------------------------------
 
 
+def test_detect_clears_results_from_the_previous_call():
+    """A detector loaded once for a job is called for every batch, so each call
+    returns only that batch's detections."""
+    detector = _StubDetector()
+    detector.detect(images=[torch.zeros(3, 16, 16)], image_ids=["first"])
+
+    detections = detector.detect(images=[torch.zeros(3, 16, 16)], image_ids=["second"])
+
+    assert [d.source_image_id for d in detections] == ["second"]
+
+
 def test_worker_batch_splits_binary_labels_with_stub_models():
     """With stub models, ``_process_batch`` posts a non-moth detection with only
     its non-terminal binary label, and a moth detection with the non-terminal

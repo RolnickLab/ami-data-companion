@@ -1,6 +1,8 @@
 import datetime
 import typing
 
+import torch
+
 from trapdata.ml.models.localization import MothObjectDetector_FasterRCNN_2023
 
 from ..datasets import LocalizationImageDataset
@@ -53,7 +55,30 @@ class APIObjectDetector(APIInferenceBaseClass):
         )
 
     def run(self) -> list[DetectionResponse]:
+        """Detect in the source images, read by URL through this detector's own
+        dataset. The /process path uses this mode."""
         super().run()
+        return self.results
+
+    def detect(
+        self, images: list[torch.Tensor], image_ids: list[str]
+    ) -> list[DetectionResponse]:
+        """Detect in images already decoded in memory. The Antenna worker uses
+        this mode.
+
+        Each image is a CHW float tensor with values from 0 to 1, as
+        ``torchvision.transforms.ToTensor`` produces, and ``image_ids[i]`` names
+        ``images[i]``. Results from an earlier call are cleared first.
+        """
+        self.results = []
+        batch_output = []
+        if len(images) > 0:
+            batch_output = self.predict_batch(images)
+        batch_output = list(self.post_process_batch(batch_output))
+        # TODO CGJS: Add seconds per item calculation for both detector and classifier
+        self.save_results(
+            item_ids=image_ids, batch_output=batch_output, seconds_per_item=0
+        )
         return self.results
 
 
