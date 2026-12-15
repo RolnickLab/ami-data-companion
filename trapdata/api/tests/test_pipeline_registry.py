@@ -21,6 +21,7 @@ from trapdata.antenna import worker
 from trapdata.api import pipelines
 from trapdata.api.models.classification import (
     InsectOrderClassifier,
+    MothClassifierBinary,
     MothClassifierGlobal,
     MothClassifierQuebecVermont,
     MothClassifierUKDenmark,
@@ -241,6 +242,41 @@ def test_filter_leaves_out_detections_it_did_not_classify():
     )
 
     assert [d.source_image_id for d in returned] == ["d0"]
+
+
+def test_filter_whose_pass_label_its_algorithm_lacks_fails_loudly():
+    """A misspelled pass label would otherwise reject every detection quietly."""
+    filter_algorithm = stub_filter("filter", {"d0": "Lepidoptera"})
+    terminal_algorithm = stub_terminal({"d0": "Species A"})
+
+    with pytest.raises(ValueError, match="'Lepidopetra'.*'Lepidoptera'"):
+        _run_like_process(
+            stub_pipeline_definition(
+                filter_algorithm, terminal_algorithm, pass_labels=("Lepidopetra",)
+            ),
+            ["d0"],
+        )
+
+
+def test_registry_filters_pass_labels_their_algorithms_can_predict():
+    """Reads each filter algorithm's label file, without loading its weights.
+    Covers every registered pipeline, including the AnyBug pipelines that are
+    offered only where Ultralytics is installed."""
+    registered_pipelines = pipelines.build_pipeline_choices(
+        include_anybug_pipelines=True
+    )
+    filter_stages = {
+        pipeline_stage
+        for pipeline_definition in registered_pipelines.values()
+        for pipeline_stage in pipeline_definition.stages
+        if pipeline_stage.pass_labels is not None
+    }
+    assert {pipeline_stage.algorithm for pipeline_stage in filter_stages} == {
+        MothClassifierBinary,
+        InsectOrderClassifier,
+    }
+    for pipeline_stage in filter_stages:
+        pipelines.require_filter_pass_labels(pipeline_stage=pipeline_stage)
 
 
 def test_request_config_reaches_only_the_terminal_algorithm():

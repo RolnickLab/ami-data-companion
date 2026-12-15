@@ -4,9 +4,12 @@ worker both run pipelines through the code here.
 """
 
 
+import functools
+
 import torch
 
 from ..common.logs import logger
+from ..ml.models.base import InferenceBaseClass
 from ..ml.pipeline_definition import PipelineDefinition, PipelineStage
 from ..ml.utils import resolve_model_url
 from . import settings
@@ -329,6 +332,37 @@ def initialize_service_info(
 # ---------------------------------------------------------------------------
 
 
+@functools.cache
+def algorithm_labels(algorithm_class: type[InferenceBaseClass]) -> frozenset[str]:
+    """Return the labels an algorithm can predict, without loading its weights.
+
+    They come from the class's ``category_map`` when it sets one, and otherwise
+    from its label file, read the way its constructor reads it. By the time a
+    pipeline stage has run, its constructor has already downloaded that file.
+    """
+    if algorithm_class.category_map:
+        return frozenset(algorithm_class.category_map.values())
+    algorithm = algorithm_class.__new__(algorithm_class)
+    return frozenset(algorithm.get_labels(algorithm_class.labels_path).values())
+
+
+def require_filter_pass_labels(pipeline_stage: PipelineStage) -> None:
+    """Raise ValueError unless every pass label of a filter is a label its
+    algorithm can predict. A misspelled pass label would otherwise reject every
+    detection without an error."""
+    labels = algorithm_labels(pipeline_stage.algorithm)
+    missing = [
+        label for label in pipeline_stage.pass_labels or () if label not in labels
+    ]
+    if missing:
+        examples = ", ".join(repr(label) for label in sorted(labels)[:5])
+        raise ValueError(
+            f"The {pipeline_stage.algorithm.get_key()} filter passes "
+            f"{', '.join(map(repr, missing))}, which is not among its algorithm's "
+            f"labels (for example: {examples})"
+        )
+
+
 class PipelineStageRunner:
     """Runs the pipeline stages of one pipeline, detector first.
 
@@ -427,6 +461,7 @@ class PipelineStageRunner:
                 detections_to_return += processed_detections
                 continue
 
+            require_filter_pass_labels(pipeline_stage=pipeline_stage)
             passed_detections: list[DetectionResponse] = []
             rejected_detections: list[DetectionResponse] = []
             num_unlabelled = 0
