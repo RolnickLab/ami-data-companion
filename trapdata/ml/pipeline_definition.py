@@ -11,7 +11,11 @@ The shape of a processing pipeline, named by ML-layer model classes.
 - A pipeline stage with ``pass_labels`` is a filter. Detections whose top label
   from it is one of the pass labels go on to the next pipeline stage. The rest
   are returned with that label, marked non-terminal.
-- The terminal pipeline stage comes last, and its label is marked terminal.
+- A pipeline stage after the detector without ``pass_labels`` labels every
+  detection it receives and passes all of them on.
+- A terminal pipeline stage is optional. When a pipeline has one, it comes last
+  and its label is marked terminal, as the final label of each detection that
+  reaches it.
 
 A pipeline always declares its detector. Code that runs a pipeline, such as
 the API service, decides which model classes it accepts.
@@ -30,8 +34,9 @@ def is_detector_class(algorithm_class: type) -> bool:
 
 @dataclasses.dataclass(frozen=True)
 class PipelineStage:
-    """One algorithm's place in a pipeline: a detector, a filter (with
-    ``pass_labels``) or the terminal classifier (with ``terminal=True``)."""
+    """One algorithm's place in a pipeline: the detector, a filter (with
+    ``pass_labels``), a classifier that passes every detection on, or the
+    terminal classifier (with ``terminal=True``)."""
 
     algorithm: type[InferenceBaseClass]
     pass_labels: tuple[str, ...] | None = None
@@ -74,14 +79,17 @@ class PipelineStage:
 class PipelineDefinition:
     """The pipeline stages of one pipeline, in the order they run.
 
-    ``stages[0]`` is the pipeline's one detector. Every later pipeline stage is a
-    filter, except the last, which is the terminal pipeline stage. An algorithm
-    key appears only once, because the code that runs a pipeline keeps one label
-    per algorithm key on a detection. The rules are checked on construction.
+    ``stages[0]`` is the pipeline's one detector, and at least one pipeline
+    stage follows it. A later pipeline stage with ``pass_labels`` is a filter;
+    one without passes every detection on. At most one pipeline stage is
+    terminal, and it must be the last, so that its label is the last one each
+    detection gets. An algorithm key appears only once, because the code that
+    runs a pipeline keeps one label per algorithm key on a detection. The rules
+    are checked on construction.
 
     ``name`` and ``description`` are what a user choosing a pipeline sees. When
-    unset, the terminal algorithm's are used, so set them whenever two pipelines
-    share a terminal algorithm.
+    unset, the last algorithm's are used, so set them whenever two pipelines
+    share a last algorithm.
 
     Example, with API model classes: detect, keep the moths, classify them::
 
@@ -122,10 +130,9 @@ class PipelineDefinition:
                 "The detector pipeline stage takes no pass_labels and is not "
                 "terminal; write PipelineStage(algorithm=<detector class>)"
             )
-        if not stages_after_detector or not stages_after_detector[-1].terminal:
+        if not stages_after_detector:
             raise ValueError(
-                "The last pipeline stage must be a classifier with terminal=True, "
-                "such as PipelineStage(algorithm=<classifier class>, terminal=True)"
+                "A pipeline needs at least one pipeline stage after the detector"
             )
         # Positions count the detector as pipeline stage 1, as a reader of the
         # stages tuple counts them.
@@ -142,11 +149,6 @@ class PipelineDefinition:
                     f"Pipeline stage {position} ({algorithm_name}) is terminal but "
                     "not last; only the last pipeline stage may set terminal=True"
                 )
-            if not is_last and pipeline_stage.pass_labels is None:
-                raise ValueError(
-                    f"Pipeline stage {position} ({algorithm_name}) is neither a "
-                    "filter nor the last pipeline stage; give it pass_labels"
-                )
         classes_by_algorithm_key: dict[str, list[str]] = {}
         for pipeline_stage in pipeline_stages:
             classes_by_algorithm_key.setdefault(
@@ -160,6 +162,7 @@ class PipelineDefinition:
                 )
 
     @property
-    def terminal_algorithm(self) -> type[InferenceBaseClass]:
-        """The algorithm class of the terminal pipeline stage, which is last."""
+    def last_algorithm(self) -> type[InferenceBaseClass]:
+        """The algorithm class of the last pipeline stage, which is the terminal
+        one when the pipeline has a terminal stage."""
         return self.stages[-1].algorithm

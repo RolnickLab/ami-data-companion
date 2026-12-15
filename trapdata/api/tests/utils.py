@@ -90,7 +90,7 @@ def get_terminal_algorithm_class(
     Returns:
         APIMothClassifier class of the pipeline's terminal pipeline stage
     """
-    return PIPELINE_CHOICES[slug].terminal_algorithm
+    return PIPELINE_CHOICES[slug].last_algorithm
 
 
 @contextmanager

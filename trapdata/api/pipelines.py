@@ -213,7 +213,7 @@ def make_pipeline_config_response(
     Describe a pipeline for /info: one algorithm per pipeline stage, in order.
 
     The advertised name and description come from the pipeline when it sets them
-    and from the terminal algorithm otherwise.
+    and from the last algorithm otherwise.
     """
     algorithm_configs = [
         make_algorithm_config_response(
@@ -222,11 +222,11 @@ def make_pipeline_config_response(
         for pipeline_stage in pipeline_definition.stages
     ]
 
-    terminal_algorithm = pipeline_definition.terminal_algorithm
+    last_algorithm = pipeline_definition.last_algorithm
     return PipelineConfigResponse(
-        name=pipeline_definition.name or terminal_algorithm.name,
+        name=pipeline_definition.name or last_algorithm.name,
         slug=slug,
-        description=pipeline_definition.description or terminal_algorithm.description,
+        description=pipeline_definition.description or last_algorithm.description,
         version=1,
         algorithms=algorithm_configs,
     )
@@ -317,7 +317,8 @@ class PipelineStageRunner:
         self, *, image_tensors: dict[str, torch.Tensor] | None = None
     ) -> list[DetectionResponse]:
         """Run every pipeline stage in order, detector first, and return the
-        detections to report.
+        detections to report. Each detection is returned once: when a filter
+        turns it away, or after the last pipeline stage.
 
         A filter routes each detection by its own top label from that filter:
 
@@ -328,16 +329,20 @@ class PipelineStageRunner:
         * a detection the filter did not label (its crop could not be read) is
           left out, with a warning.
 
-        The terminal pipeline stage's detections are returned as they are.
+        A pipeline stage without ``pass_labels`` passes on every detection its
+        algorithm returns, so a later pipeline stage sees them all. The
+        terminal pipeline stage is the last one, and its algorithm marks its
+        own labels terminal.
         """
         log_prefix = f"Pipeline {self.pipeline_slug}"
         detections_to_return: list[DetectionResponse] = []
-        detector_results: list[DetectionResponse] = []
         detections_for_next_pipeline_stage: list[DetectionResponse] = []
 
         # This loop is on the base class so the HTTP path and the worker cannot
-        # differ in how filters and the terminal stage are applied. A subclass
-        # only decides how one algorithm gets its images.
+        # differ in how filters are applied. A subclass only decides how one
+        # algorithm gets its images.
+        # The loop needs no branch for the terminal pipeline stage: it is last,
+        # so the detections it passes on are the ones returned after the loop.
         for pipeline_stage in self.pipeline_definition.stages:
             algorithm_key = pipeline_stage.algorithm.get_key()
             # The detector is the first pipeline stage and creates the detections.
@@ -353,16 +358,15 @@ class PipelineStageRunner:
                     f"{log_prefix}, {algorithm_key}: found "
                     f"{len(processed_detections)} detections"
                 )
-                detector_results = processed_detections
                 detections_for_next_pipeline_stage = processed_detections
                 continue
-            if pipeline_stage.terminal:
+            if pipeline_stage.pass_labels is None:
                 logger.info(
-                    f"{log_prefix}, {algorithm_key}: classified "
-                    f"{len(processed_detections)} of {len(detector_results)} "
-                    "detections as the terminal pipeline stage"
+                    f"{log_prefix}, {algorithm_key}: classified and passed on "
+                    f"{len(processed_detections)} of "
+                    f"{len(detections_for_next_pipeline_stage)} detections"
                 )
-                detections_to_return += processed_detections
+                detections_for_next_pipeline_stage = processed_detections
                 continue
 
             passed_detections: list[DetectionResponse] = []
@@ -391,7 +395,7 @@ class PipelineStageRunner:
             detections_to_return += rejected_detections
             detections_for_next_pipeline_stage = passed_detections
 
-        return detections_to_return
+        return detections_to_return + detections_for_next_pipeline_stage
 
 
 def top_label_for_algorithm(

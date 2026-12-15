@@ -10,6 +10,8 @@ The tests pin these rules:
   each detection by its own label;
 * a filter returns the detections it rejects with its own label marked
   non-terminal, and leaves out the detections it did not classify;
+* a pipeline stage without pass labels passes every detection on, and a
+  pipeline without a terminal stage returns each detection once;
 * on the /process path, the request's options reach the terminal algorithm only;
 * the /process path and the worker run pipeline stages with the same result.
 """
@@ -24,6 +26,7 @@ from trapdata.api.models.localization import APIMothDetector
 from trapdata.api.pipelines import PIPELINE_CHOICES, ProcessEndpointPipelineStageRunner
 from trapdata.api.schemas import PipelineConfigRequest, SourceImage
 from trapdata.api.tests.stub_algorithms import (
+    StubDetector,
     labels_by_algorithm_key,
     stub_filter,
     stub_pipeline_definition,
@@ -104,9 +107,7 @@ def test_every_pipeline_advertises_a_distinct_name():
     platform's picker. Reads class attributes only, so no weights load."""
     slug_by_name: dict[str, str] = {}
     for slug, pipeline_definition in PIPELINE_CHOICES.items():
-        advertised = (
-            pipeline_definition.name or pipeline_definition.terminal_algorithm.name
-        )
+        advertised = pipeline_definition.name or pipeline_definition.last_algorithm.name
         assert advertised not in slug_by_name, (
             f"{slug!r} and {slug_by_name[advertised]!r} both advertise the name "
             f"{advertised!r}; set PipelineDefinition.name on one of them"
@@ -239,3 +240,75 @@ def test_process_and_worker_runners_give_the_same_result():
 
     assert summary(from_process) == summary(from_worker)
     assert len(from_process) == 3
+
+
+# ---------------------------------------------------------------------------
+# Pipeline stages without pass labels
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("run", [_run_like_process, _run_like_worker])
+def test_stage_without_pass_labels_passes_every_detection_on(run):
+    """A classifier without pass labels that is not terminal labels every
+    detection, marked non-terminal, and hands all of them to the terminal
+    stage. Each detection is returned once, on both runner paths."""
+    pipeline_definition = PipelineDefinition(
+        stages=(
+            PipelineStage(algorithm=StubDetector),
+            PipelineStage(algorithm=stub_filter("extra", {"d0": "a", "d1": "b"})),
+            PipelineStage(
+                algorithm=stub_terminal({"d0": "Species A", "d1": "Species B"}),
+                terminal=True,
+            ),
+        )
+    )
+
+    returned = run(pipeline_definition, ["d0", "d1"])
+
+    assert [labels_by_algorithm_key(d) for d in returned] == [
+        {"extra": ("a", False), "species": ("Species A", True)},
+        {"extra": ("b", False), "species": ("Species B", True)},
+    ]
+
+
+def test_pipeline_without_terminal_stage_returns_each_detection_once():
+    """A pipeline whose last stage is neither a filter nor terminal is valid,
+    and returns every detection once with that stage's non-terminal label."""
+    pipeline_definition = PipelineDefinition(
+        stages=(
+            PipelineStage(algorithm=StubDetector),
+            PipelineStage(algorithm=stub_filter("extra", {"d0": "a", "d1": "b"})),
+        )
+    )
+
+    returned = _run_like_process(pipeline_definition, ["d0", "d1"])
+
+    assert [(d.source_image_id, labels_by_algorithm_key(d)) for d in returned] == [
+        ("d0", {"extra": ("a", False)}),
+        ("d1", {"extra": ("b", False)}),
+    ]
+
+
+def test_filter_then_stage_without_pass_labels_and_no_terminal_stage():
+    """A detection the filter turns away is returned once with only the
+    filter's label; a passed detection is returned once after the last stage,
+    with both labels."""
+    pipeline_definition = PipelineDefinition(
+        stages=(
+            PipelineStage(algorithm=StubDetector),
+            PipelineStage(
+                algorithm=stub_filter("filter", {"d0": "pass", "d1": "reject"}),
+                pass_labels=("pass",),
+            ),
+            PipelineStage(algorithm=stub_filter("extra", {"d0": "a", "d1": "b"})),
+        )
+    )
+
+    returned = _run_like_process(pipeline_definition, ["d0", "d1"])
+
+    assert sorted(
+        (d.source_image_id, labels_by_algorithm_key(d)) for d in returned
+    ) == [
+        ("d0", {"filter": ("pass", False), "extra": ("a", False)}),
+        ("d1", {"filter": ("reject", False)}),
+    ]

@@ -76,11 +76,11 @@ class TestInferenceAPI(TestCase):
         """
         binary_pipeline_slug = "moth_binary"
         binary_pipeline = PIPELINE_CHOICES[binary_pipeline_slug]
-        binary_classifier_key = binary_pipeline.terminal_algorithm.get_key()
+        binary_classifier_key = binary_pipeline.last_algorithm.get_key()
 
         species_pipeline_slug = "quebec_vermont_moths_2023"
         species_pipeline = PIPELINE_CHOICES[species_pipeline_slug]
-        species_classifier_key = species_pipeline.terminal_algorithm.get_key()
+        species_classifier_key = species_pipeline.last_algorithm.get_key()
 
         # A pipeline that finishes with a full species classifier.
         pipeline_config = make_pipeline_config_response(
@@ -107,7 +107,7 @@ class TestInferenceAPI(TestCase):
         binary_algorithm_key = "moth_nonmoth_classifier"
         BinaryAlgorithmClass = PIPELINE_CHOICES[
             binary_classifier_pipeline_choice
-        ].terminal_algorithm
+        ].last_algorithm
         # Create an instance to get the num_classes
         binary_algorithm = BinaryAlgorithmClass(source_images=[], detections=[])
 
