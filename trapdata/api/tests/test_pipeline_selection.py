@@ -108,7 +108,7 @@ def test_request_for_a_pipeline_not_offered_is_rejected_before_loading_models():
         "for slug, definition in pipelines.PIPELINE_CHOICES.items():\n"
         "    pipelines.PIPELINE_CHOICES[slug] = dataclasses.replace(\n"
         "        definition,\n"
-        "        stages=(PipelineStage(RefusingDetector), *definition.stages_after_detector),\n"
+        "        stages=(PipelineStage(RefusingDetector), *definition.stages[1:]),\n"
         "    )\n"
         "response = TestClient(api.app).post(\n"
         "    '/process',\n"

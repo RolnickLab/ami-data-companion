@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import datetime
 import time
-import typing
 from collections.abc import Callable
 
 import numpy as np
@@ -20,18 +19,17 @@ from trapdata.api.models.localization import APIObjectDetector
 from trapdata.api.pipelines import (
     PIPELINE_CHOICES,
     PipelineStageRunner,
-    run_pipeline_stages,
+    load_pipeline_stage_algorithm,
 )
 from trapdata.api.schemas import (
     DetectionResponse,
-    PipelineConfigRequest,
     PipelineResultsResponse,
     SourceImageResponse,
 )
 from trapdata.common.logs import logger
 from trapdata.common.utils import log_time
 from trapdata.ml.models.base import InferenceBaseClass
-from trapdata.ml.pipeline_definition import PipelineDefinition
+from trapdata.ml.pipeline_definition import PipelineDefinition, PipelineStage
 from trapdata.settings import Settings, read_settings
 
 MAX_PENDING_POSTS = 5  # Maximum number of concurrent result posts before blocking
@@ -137,61 +135,104 @@ def _worker_loop(gpu_id: int, pipelines: list[str]):
             time.sleep(SLEEP_TIME_SECONDS)
 
 
-def _build_pipeline_algorithms(
-    pipeline_definition: PipelineDefinition,
-) -> dict[type[InferenceBaseClass], APIMothClassifier]:
-    """Load the algorithm of every pipeline stage after the detector once, so the
-    per-batch loop reuses the loaded weights instead of reloading an algorithm
-    for each batch. Keyed by algorithm class; PipelineDefinition keeps algorithm
-    keys, and so classes, unique within a pipeline.
-    """
-    return {
-        pipeline_stage.algorithm: pipeline_stage.algorithm(
-            source_images=[], detections=[], terminal=pipeline_stage.terminal
+class AntennaWorkerPipelineStageRunner(PipelineStageRunner):
+    """Runs a pipeline on the Antenna worker, one batch of decoded images at a
+    time.
+
+    Each pipeline stage's algorithm is loaded once, in ``__init__``.
+    ``n_items``, ``detect_seconds`` and ``classify_seconds`` hold the last
+    batch's numbers. A loaded algorithm keeps per-call state while it runs, so
+    one instance must not run two calls at once; the worker runs one process per
+    GPU and processes batches in sequence.
+
+    Usage::
+
+        pipeline_stage_runner = AntennaWorkerPipelineStageRunner(
+            pipeline_definition=PIPELINE_CHOICES["moth_binary"],
+            pipeline_slug="moth_binary",
         )
-        for pipeline_stage in pipeline_definition.stages_after_detector
-    }
-
-
-def make_pipeline_stage_runner_from_tensors(
-    pipeline_algorithms: dict[type[InferenceBaseClass], APIMothClassifier],
-    image_tensors: dict[str, torch.Tensor],
-) -> PipelineStageRunner:
-    """Return the function that runs one pipeline stage on the worker path. It
-    reuses the preloaded algorithm and slices each crop from the batch's image
-    tensors.
+        detections = pipeline_stage_runner.run_batch(images=images, image_ids=ids)
+        seconds = pipeline_stage_runner.detect_seconds
     """
+
+    # The runner lives for a whole job, so anything stored on it stays in memory
+    # between batches. It holds only what belongs to the job: the loaded
+    # algorithms, the pipeline definition, slug and config, and timing numbers. A
+    # batch's images and detections are passed as arguments and returned, so they
+    # are freed when the batch call returns. Worker memory growth is an open
+    # concern; see #144.
+    __slots__ = ("pipeline_algorithms", "n_items", "detect_seconds", "classify_seconds")
+
+    def __init__(
+        self,
+        *,
+        pipeline_definition: PipelineDefinition,
+        pipeline_slug: str,
+    ) -> None:
+        super().__init__(
+            pipeline_definition=pipeline_definition, pipeline_slug=pipeline_slug
+        )
+        # Keyed by algorithm class; PipelineDefinition keeps algorithm keys, and
+        # so classes, unique within a pipeline.
+        self.pipeline_algorithms: dict[
+            type[InferenceBaseClass], APIObjectDetector | APIMothClassifier
+        ] = {
+            pipeline_stage.algorithm: load_pipeline_stage_algorithm(
+                pipeline_stage=pipeline_stage
+            )
+            for pipeline_stage in pipeline_definition.stages
+        }
+        self.n_items = 0
+        self.detect_seconds = 0.0
+        self.classify_seconds = 0.0
+
+    def run_batch(
+        self, *, images: list[torch.Tensor], image_ids: list[str]
+    ) -> list[DetectionResponse]:
+        """Run every pipeline stage on one batch of images and return the
+        detections to report. Each image is a CHW float tensor with values from 0
+        to 1, and ``image_ids[i]`` names ``images[i]``."""
+        self.n_items = 0
+        self.detect_seconds = 0.0
+        self.classify_seconds = 0.0
+        return self.run_pipeline_stages(
+            images=images,
+            image_tensors=dict(zip(image_ids, images, strict=True)),
+            image_ids=image_ids,
+        )
 
     def run_pipeline_stage(
+        self,
         *,
-        algorithm_class: type[InferenceBaseClass],
+        pipeline_stage: PipelineStage,
         detections: list[DetectionResponse],
-        options: dict[str, typing.Any],
+        images: list[torch.Tensor],
+        image_tensors: dict[str, torch.Tensor],
+        image_ids: list[str],
     ) -> list[DetectionResponse]:
-        algorithm = pipeline_algorithms[algorithm_class]
-        # An algorithm's constructor stores keyword options as attributes, so the
-        # preloaded algorithm receives them the same way.
-        for option_name, option_value in options.items():
-            setattr(algorithm, option_name, option_value)
-        return algorithm.classify(detections=detections, image_tensors=image_tensors)
-
-    return run_pipeline_stage
+        algorithm = self.pipeline_algorithms[pipeline_stage.algorithm]
+        started = time.perf_counter()
+        if pipeline_stage.is_detector:
+            assert isinstance(algorithm, APIObjectDetector)
+            processed_detections = algorithm.detect(images=images, image_ids=image_ids)
+            self.n_items = len(images)
+            self.detect_seconds += time.perf_counter() - started
+        else:
+            assert isinstance(algorithm, APIMothClassifier)
+            processed_detections = algorithm.classify(
+                detections=detections, image_tensors=image_tensors
+            )
+            self.classify_seconds += time.perf_counter() - started
+        return processed_detections
 
 
 def _process_batch(
     batch: dict,
     batch_num: int,
-    detector: APIObjectDetector,
-    pipeline_algorithms: dict[type[InferenceBaseClass], APIMothClassifier],
-    pipeline_definition: PipelineDefinition,
-    pipeline_slug: str,
+    pipeline_stage_runner: AntennaWorkerPipelineStageRunner,
 ) -> tuple[int, int, list[AntennaTaskResult], float, float]:
-    """Process a single batch of images through the pipeline stages of
-    ``pipeline_definition``.
-
-    The detector comes from ``pipeline_definition.detector``, and every later
-    pipeline stage runs through ``run_pipeline_stages``, the same engine the
-    /process path uses.
+    """Process a single batch of images through the pipeline stages that
+    ``pipeline_stage_runner`` runs, the same loop the /process path uses.
 
     All large intermediates (image_tensors, crops, batched_crops, image_detections)
     are local to this function and freed by Python's reference counting when it
@@ -200,11 +241,7 @@ def _process_batch(
     Args:
         batch: Dictionary with images, image_ids, reply_subjects, image_urls, failed_items
         batch_num: 0-based batch index (for logging)
-        detector: The pipeline's loaded detector
-        pipeline_algorithms: Preloaded algorithms of the pipeline stages after the
-            detector, keyed by class (see _build_pipeline_algorithms)
-        pipeline_definition: The pipeline to run
-        pipeline_slug: Pipeline slug for response payload
+        pipeline_stage_runner: The job's runner, with every algorithm loaded
 
     Returns:
         (n_items, n_detections, batch_results, detect_time, classify_time)
@@ -234,22 +271,12 @@ def _process_batch(
         if isinstance(image_ids, (np.ndarray, torch.Tensor)):
             image_ids = image_ids.tolist()
 
-        detector_results = detector.detect(images=images, image_ids=image_ids)
-        n_items = len(images)
-        detect_time = (datetime.datetime.now() - batch_start_time).total_seconds()
-
-        image_tensors = dict(zip(image_ids, images, strict=True))
-
-        classify_start = datetime.datetime.now()
-        detections_to_return = run_pipeline_stages(
-            pipeline_definition=pipeline_definition,
-            detector_results=detector_results,
-            config=PipelineConfigRequest(),
-            run_pipeline_stage=make_pipeline_stage_runner_from_tensors(
-                pipeline_algorithms=pipeline_algorithms, image_tensors=image_tensors
-            ),
+        detections_to_return = pipeline_stage_runner.run_batch(
+            images=images, image_ids=image_ids
         )
-        classify_time = (datetime.datetime.now() - classify_start).total_seconds()
+        n_items = pipeline_stage_runner.n_items
+        detect_time = pipeline_stage_runner.detect_seconds
+        classify_time = pipeline_stage_runner.classify_seconds
 
         # Group the returned detections by image for posting.
         image_detections: dict[str, list[DetectionResponse]] = {
@@ -269,7 +296,7 @@ def _process_batch(
         ):
             source_image = SourceImageResponse(id=image_id, url=image_url)
             pipeline_response = PipelineResultsResponse(
-                pipeline=pipeline_slug,
+                pipeline=pipeline_stage_runner.pipeline_slug,
                 source_images=[source_image],
                 detections=image_detections[image_id],
                 total_time=batch_elapsed / len(image_ids),
@@ -343,11 +370,7 @@ def _process_job(
         job_id=job_id,
         settings=settings,
     )
-    detector: APIObjectDetector | None = None
-    pipeline_algorithms: dict[type[InferenceBaseClass], APIMothClassifier] = {}
-
-    # The detector and every later pipeline stage come from the pipeline's
-    # definition; the later pipeline stages run through run_pipeline_stages.
+    pipeline_stage_runner: AntennaWorkerPipelineStageRunner | None = None
     pipeline_definition = PIPELINE_CHOICES[pipeline]
 
     if device is None:
@@ -385,24 +408,19 @@ def _process_job(
             # Defer loading the poster and the algorithms until there is data, so
             # an empty job loads no model weights. Each algorithm is loaded once
             # here, then reused across batches.
-            if detector is None:
-                detector = pipeline_definition.detector(source_images=[])
-                pipeline_algorithms = _build_pipeline_algorithms(
-                    pipeline_definition=pipeline_definition
+            if pipeline_stage_runner is None:
+                pipeline_stage_runner = AntennaWorkerPipelineStageRunner(
+                    pipeline_definition=pipeline_definition, pipeline_slug=pipeline
                 )
                 result_poster = ResultPoster(max_pending=MAX_PENDING_POSTS)
 
-            assert detector is not None, "Detector not initialized"
             assert result_poster is not None, "ResultPoster not initialized"
             did_work = True
 
             n_items, n_detections, batch_results, det_time, cls_time = _process_batch(
                 batch=batch,
                 batch_num=i,
-                detector=detector,
-                pipeline_algorithms=pipeline_algorithms,
-                pipeline_definition=pipeline_definition,
-                pipeline_slug=pipeline,
+                pipeline_stage_runner=pipeline_stage_runner,
             )
             items += n_items
             total_detections += n_detections

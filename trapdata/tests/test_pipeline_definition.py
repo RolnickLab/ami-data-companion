@@ -21,14 +21,6 @@ SPECIES = PipelineStage(GlobalMothSpeciesClassifier, terminal=True)
 SameKeyClassifier = type("SameKeyClassifier", (MothNonMothClassifier,), {})
 
 
-def test_a_detector_filter_terminal_pipeline_is_valid():
-    pipeline_definition = PipelineDefinition((DETECTOR, MOTH_FILTER, SPECIES))
-
-    assert pipeline_definition.detector is MothObjectDetector_FasterRCNN_2023
-    assert pipeline_definition.stages_after_detector == (MOTH_FILTER, SPECIES)
-    assert pipeline_definition.terminal_algorithm is GlobalMothSpeciesClassifier
-
-
 RULE_VIOLATIONS = {
     "empty stages": (lambda: PipelineDefinition(()), TypeError, "non-empty tuple"),
     "stages not a tuple": (

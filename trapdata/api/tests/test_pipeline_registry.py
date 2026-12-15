@@ -15,6 +15,8 @@ The tests pin these rules:
 """
 
 import datetime
+import gc
+import weakref
 
 import pytest
 import torch
@@ -23,13 +25,14 @@ from trapdata.antenna import worker
 from trapdata.api import pipelines
 from trapdata.api.models.classification import APIMothClassifier, MothClassifierGlobal
 from trapdata.api.models.localization import APIMothDetector, APIObjectDetector
-from trapdata.api.pipelines import PIPELINE_CHOICES, run_pipeline_stages
+from trapdata.api.pipelines import PIPELINE_CHOICES, ProcessEndpointPipelineStageRunner
 from trapdata.api.schemas import (
     AlgorithmReference,
     BoundingBox,
     ClassificationResponse,
     DetectionResponse,
     PipelineConfigRequest,
+    SourceImage,
 )
 from trapdata.ml.models.classification import GlobalMothSpeciesClassifier
 from trapdata.ml.models.localization import (
@@ -41,16 +44,6 @@ from trapdata.ml.pipeline_definition import PipelineDefinition, PipelineStage
 # ---------------------------------------------------------------------------
 # Stub algorithms
 # ---------------------------------------------------------------------------
-
-
-def _make_detection(detection_id: str) -> DetectionResponse:
-    """A detection whose ``source_image_id`` doubles as its name in the tests."""
-    return DetectionResponse(
-        source_image_id=detection_id,
-        bbox=BoundingBox(x1=0, y1=0, x2=1, y2=1),
-        algorithm=AlgorithmReference(name="stub-detector", key="stub_detector"),
-        timestamp=datetime.datetime.now(),
-    )
 
 
 class _StubClassifier(APIMothClassifier):
@@ -81,6 +74,9 @@ class _StubClassifier(APIMothClassifier):
         self.results: list[DetectionResponse] = []
         for key, value in kwargs.items():
             setattr(self, key, value)
+        # Recorded on the class, because the /process path builds and drops the
+        # instance inside the runner.
+        type(self).received_init_kwargs = {"terminal": terminal, **kwargs}
 
     def _label(self, detection: DetectionResponse) -> None:
         detection.classifications = [
@@ -122,8 +118,9 @@ class _StubClassifier(APIMothClassifier):
 
 
 class _StubDetector(APIObjectDetector, ObjectDetector):
-    """A detector that loads no weights and finds one full-frame box per image
-    in a batch of 16x16 image tensors."""
+    """A detector that loads no weights and finds one 16x16 box per image, on
+    both paths: ``run`` for the source images it was built with, ``detect`` for
+    a batch of 16x16 image tensors."""
 
     name = "Stub detector"
     description = "stub detector"
@@ -132,9 +129,19 @@ class _StubDetector(APIObjectDetector, ObjectDetector):
     category_map = {0: "object"}
 
     def __init__(self, source_images=(), **kwargs):
+        self.source_images = list(source_images)
         self.results: list[DetectionResponse] = []
 
     key = "stub-detector"
+
+    def run(self) -> list[DetectionResponse]:
+        self.results = [
+            self.make_detection(
+                source_image.id, BoundingBox(x1=0, y1=0, x2=16, y2=16), 0
+            )
+            for source_image in self.source_images
+        ]
+        return self.results
 
     def predict_batch(self, images):
         return list(images)
@@ -179,15 +186,32 @@ def _stub_pipeline_definition(
     )
 
 
-def _run_like_process(pipeline_definition, detections, config=None):
-    """Run the pipeline stages after the detector as the /process path does."""
-    return run_pipeline_stages(
+def _source_images(image_ids: list[str]) -> list[SourceImage]:
+    return [
+        SourceImage(id=image_id, url=f"https://example.invalid/{image_id}.jpg")
+        for image_id in image_ids
+    ]
+
+
+def _run_like_process(pipeline_definition, image_ids, config=None):
+    """Run every pipeline stage as the /process path does. The stub detector
+    finds one detection per image, named by the image id."""
+    pipeline_stage_runner = ProcessEndpointPipelineStageRunner(
         pipeline_definition=pipeline_definition,
-        detector_results=detections,
-        config=config or PipelineConfigRequest(),
-        run_pipeline_stage=pipelines.make_pipeline_stage_runner_from_urls(
-            source_images=[]
-        ),
+        pipeline_slug="stub",
+        config=config,
+        source_images=_source_images(image_ids),
+    )
+    return pipeline_stage_runner.run_pipeline_stages()
+
+
+def _run_like_worker(pipeline_definition, image_ids):
+    """Run every pipeline stage as the worker does, on 16x16 image tensors."""
+    pipeline_stage_runner = worker.AntennaWorkerPipelineStageRunner(
+        pipeline_definition=pipeline_definition, pipeline_slug="stub"
+    )
+    return pipeline_stage_runner.run_batch(
+        images=[torch.zeros(3, 16, 16) for _ in image_ids], image_ids=list(image_ids)
     )
 
 
@@ -311,7 +335,7 @@ def test_each_detection_keeps_its_own_labels():
 
     returned = _run_like_process(
         _stub_pipeline_definition(filter_algorithm, terminal_algorithm),
-        [_make_detection(f"d{i}") for i in range(5)],
+        [f"d{i}" for i in range(5)],
     )
     by_id = {d.source_image_id: _labels(d) for d in returned}
 
@@ -336,43 +360,36 @@ def test_filter_leaves_out_detections_it_did_not_classify():
 
     returned = _run_like_process(
         _stub_pipeline_definition(filter_algorithm, terminal_algorithm),
-        [_make_detection("d0"), _make_detection("d1")],
+        ["d0", "d1"],
     )
 
     assert [d.source_image_id for d in returned] == ["d0"]
 
 
-def test_request_options_reach_every_pipeline_stage_through_one_function():
-    """``pipeline_stage_options`` gives every algorithm its ``terminal`` flag and
-    gives the terminal algorithm ``example_config_param``."""
-    received_options: dict[str, dict] = {}
-    run_from_urls = pipelines.make_pipeline_stage_runner_from_urls(source_images=[])
+def test_request_config_reaches_only_the_terminal_algorithm():
+    """On the /process path, each algorithm learns ``terminal`` from its
+    pipeline stage, and only the terminal algorithm receives the request's
+    ``example_config_param``."""
+    filter_algorithm = _stub_filter("filter", {"d0": "pass"})
+    terminal_algorithm = _stub_terminal({"d0": "x"})
 
-    def recording_run_pipeline_stage(*, algorithm_class, detections, options):
-        received_options[algorithm_class.get_key()] = options
-        return run_from_urls(
-            algorithm_class=algorithm_class, detections=detections, options=options
-        )
-
-    run_pipeline_stages(
-        pipeline_definition=_stub_pipeline_definition(
-            _stub_filter("filter", {"d0": "pass"}), _stub_terminal({"d0": "x"})
-        ),
-        detector_results=[_make_detection("d0")],
+    _run_like_process(
+        _stub_pipeline_definition(filter_algorithm, terminal_algorithm),
+        ["d0"],
         config=PipelineConfigRequest(example_config_param=3),
-        run_pipeline_stage=recording_run_pipeline_stage,
     )
 
-    assert received_options == {
-        "filter": {"terminal": False},
-        "species": {"terminal": True, "example_config_param": 3},
-    }
+    assert filter_algorithm.received_init_kwargs["terminal"] is False
+    assert "example_config_param" not in filter_algorithm.received_init_kwargs
+    assert terminal_algorithm.received_init_kwargs["terminal"] is True
+    assert terminal_algorithm.received_init_kwargs["example_config_param"] == 3
 
 
-def test_process_and_worker_paths_classify_with_the_same_result():
-    """The /process path (construct each algorithm, then ``run``) and the worker
-    path (preloaded algorithms over image tensors) return the same detections
-    with the same labels and terminal flags."""
+def test_process_and_worker_runners_give_the_same_result():
+    """The /process runner (builds each algorithm, then ``run``) and the worker
+    runner (preloaded algorithms, ``detect`` and ``classify`` over tensors) run
+    every pipeline stage, detector included, to the same detections with the
+    same labels and terminal flags."""
     labels = {"d0": "pass", "d1": "reject", "d2": "pass"}
     pipeline_definition = _stub_pipeline_definition(
         _stub_filter("filter", labels),
@@ -380,23 +397,11 @@ def test_process_and_worker_paths_classify_with_the_same_result():
     )
     ids = list(labels)
 
-    from_process = _run_like_process(
-        pipeline_definition, [_make_detection(i) for i in ids]
-    )
-    from_worker = run_pipeline_stages(
-        pipeline_definition=pipeline_definition,
-        detector_results=[_make_detection(i) for i in ids],
-        config=PipelineConfigRequest(),
-        run_pipeline_stage=worker.make_pipeline_stage_runner_from_tensors(
-            pipeline_algorithms=worker._build_pipeline_algorithms(
-                pipeline_definition=pipeline_definition
-            ),
-            image_tensors={i: torch.zeros(3, 16, 16) for i in ids},
-        ),
-    )
+    from_process = _run_like_process(pipeline_definition, ids)
+    from_worker = _run_like_worker(pipeline_definition, ids)
 
     def summary(detections):
-        return [(d.source_image_id, _labels(d)) for d in detections]
+        return [(d.source_image_id, d.bbox, _labels(d)) for d in detections]
 
     assert summary(from_process) == summary(from_worker)
     assert len(from_process) == 3
@@ -407,15 +412,60 @@ def test_process_and_worker_paths_classify_with_the_same_result():
 # ---------------------------------------------------------------------------
 
 
-def test_detect_clears_results_from_the_previous_call():
+def test_detect_returns_only_this_call_and_keeps_nothing():
     """A detector loaded once for a job is called for every batch, so each call
-    returns only that batch's detections."""
+    returns only that batch's detections and keeps none of them."""
     detector = _StubDetector()
     detector.detect(images=[torch.zeros(3, 16, 16)], image_ids=["first"])
 
     detections = detector.detect(images=[torch.zeros(3, 16, 16)], image_ids=["second"])
 
     assert [d.source_image_id for d in detections] == ["second"]
+    assert detector.results == []
+
+
+def test_worker_runner_keeps_no_batch_alive():
+    """The worker's runner lives for a whole job. After a batch call returns and
+    the caller drops its references, the batch's image tensor and detections are
+    collected while the runner and its algorithms stay alive, and the runner
+    cannot store batch data on itself."""
+    pipeline_stage_runner = worker.AntennaWorkerPipelineStageRunner(
+        pipeline_definition=_stub_pipeline_definition(
+            _stub_filter("filter", {"img0": "pass"}),
+            _stub_terminal({"img0": "Species A"}),
+        ),
+        pipeline_slug="stub",
+    )
+    image = torch.zeros(3, 16, 16)
+    detections = pipeline_stage_runner.run_batch(images=[image], image_ids=["img0"])
+    image_ref, detection_ref = weakref.ref(image), weakref.ref(detections[0])
+
+    del image, detections
+    gc.collect()
+
+    assert image_ref() is None
+    assert detection_ref() is None
+    assert len(pipeline_stage_runner.pipeline_algorithms) == 3
+    with pytest.raises(AttributeError):
+        pipeline_stage_runner.last_images = []
+
+
+def test_worker_runner_usage_example():
+    """The usage example in the worker runner's docstring runs as written, with
+    a stub pipeline in place of a registry entry."""
+    images, ids = [torch.zeros(3, 16, 16)], ["img0"]
+    pipeline_stage_runner = worker.AntennaWorkerPipelineStageRunner(
+        pipeline_definition=_stub_pipeline_definition(
+            _stub_filter("filter", {"img0": "pass"}),
+            _stub_terminal({"img0": "Species A"}),
+        ),
+        pipeline_slug="stub",
+    )
+    detections = pipeline_stage_runner.run_batch(images=images, image_ids=ids)
+    seconds = pipeline_stage_runner.detect_seconds
+
+    assert [d.source_image_id for d in detections] == ["img0"]
+    assert seconds >= 0 and pipeline_stage_runner.n_items == 1
 
 
 def test_worker_batch_splits_binary_labels_with_stub_models():
@@ -439,12 +489,10 @@ def test_worker_batch_splits_binary_labels_with_stub_models():
     n_items, n_detections, batch_results, _, _ = worker._process_batch(
         batch=batch,
         batch_num=0,
-        detector=_StubDetector(),
-        pipeline_algorithms=worker._build_pipeline_algorithms(
-            pipeline_definition=pipeline_definition
+        pipeline_stage_runner=worker.AntennaWorkerPipelineStageRunner(
+            pipeline_definition=pipeline_definition,
+            pipeline_slug="quebec_vermont_moths_2023",
         ),
-        pipeline_definition=pipeline_definition,
-        pipeline_slug="quebec_vermont_moths_2023",
     )
 
     assert (n_items, n_detections) == (3, 3)

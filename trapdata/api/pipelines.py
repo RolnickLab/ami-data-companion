@@ -6,7 +6,6 @@ worker both run pipelines through the functions here.
 import typing
 
 from ..common.logs import logger
-from ..ml.models.base import InferenceBaseClass
 from ..ml.pipeline_definition import PipelineDefinition, PipelineStage
 from ..ml.utils import resolve_model_url
 from . import settings
@@ -183,6 +182,18 @@ def make_algorithm_config_response(
     )
 
 
+def load_pipeline_stage_algorithm(
+    pipeline_stage: PipelineStage,
+) -> APIObjectDetector | APIMothClassifier:
+    """Load a pipeline stage's algorithm with no images, as /info and the worker
+    do before any images arrive. Loading reads the algorithm's weights."""
+    if pipeline_stage.is_detector:
+        return pipeline_stage.algorithm(source_images=[])
+    return pipeline_stage.algorithm(
+        source_images=[], detections=[], terminal=pipeline_stage.terminal
+    )
+
+
 def make_pipeline_config_response(
     pipeline_definition: PipelineDefinition,
     slug: str,
@@ -193,13 +204,12 @@ def make_pipeline_config_response(
     The advertised name and description come from the pipeline when it sets them
     and from the terminal algorithm otherwise.
     """
-    detector: APIObjectDetector = pipeline_definition.detector(source_images=[])
-    algorithm_configs = [make_algorithm_config_response(algorithm=detector)]
-    for pipeline_stage in pipeline_definition.stages_after_detector:
-        algorithm: APIMothClassifier = pipeline_stage.algorithm(
-            source_images=[], detections=[], terminal=pipeline_stage.terminal
+    algorithm_configs = [
+        make_algorithm_config_response(
+            algorithm=load_pipeline_stage_algorithm(pipeline_stage=pipeline_stage)
         )
-        algorithm_configs.append(make_algorithm_config_response(algorithm=algorithm))
+        for pipeline_stage in pipeline_definition.stages
+    ]
 
     terminal_algorithm = pipeline_definition.terminal_algorithm
     return PipelineConfigResponse(
@@ -242,41 +252,131 @@ def initialize_service_info(
 
 
 # ---------------------------------------------------------------------------
-# Running the pipeline stages after the detector
+# Running the pipeline stages
 # ---------------------------------------------------------------------------
 
 
-class PipelineStageRunner(typing.Protocol):
-    """A function that runs one pipeline stage's algorithm on the given detections.
+class PipelineStageRunner:
+    """Runs the pipeline stages of one pipeline, detector first.
 
-    It attaches the algorithm's label to each detection in place and returns the
-    detections the algorithm processed. ``options`` holds the per-request
-    options from pipeline_stage_options, including ``terminal``.
+    The /process path and the Antenna worker get their images differently, so
+    each has a subclass that implements ``run_pipeline_stage``.
+
+    Batch data, such as images and detections, travels as method arguments and
+    return values. ``run_pipeline_stages`` passes its keyword arguments on to
+    ``run_pipeline_stage`` unchanged.
     """
 
-    def __call__(
+    # Subclasses list their own attributes in __slots__ too, so a runner cannot
+    # keep batch data on itself by accident.
+    __slots__ = ("pipeline_definition", "pipeline_slug", "config")
+
+    def __init__(
         self,
         *,
-        algorithm_class: type[InferenceBaseClass],
+        pipeline_definition: PipelineDefinition,
+        pipeline_slug: str,
+        config: PipelineConfigRequest | None = None,
+    ) -> None:
+        self.pipeline_definition = pipeline_definition
+        self.pipeline_slug = pipeline_slug
+        self.config = config or PipelineConfigRequest()
+
+    def run_pipeline_stage(
+        self,
+        *,
+        pipeline_stage: PipelineStage,
         detections: list[DetectionResponse],
-        options: dict[str, typing.Any],
+        **stage_inputs: typing.Any,
     ) -> list[DetectionResponse]:
-        ...
+        """Run the algorithm of one pipeline stage.
 
+        A detector creates detections from the images and ignores
+        ``detections``. Any other algorithm processes the detections it is
+        given, attaches its label to each one in place, and returns the ones it
+        processed.
+        """
+        raise NotImplementedError
 
-def pipeline_stage_options(
-    config: PipelineConfigRequest, pipeline_stage: PipelineStage
-) -> dict[str, typing.Any]:
-    """Return the per-request options for one pipeline stage's algorithm.
+    def run_pipeline_stages(
+        self, **stage_inputs: typing.Any
+    ) -> list[DetectionResponse]:
+        """Run every pipeline stage in order, detector first, and return the
+        detections to report.
 
-    This is the only place that maps a request's config onto the algorithms, so
-    the /process path and the worker give an algorithm the same options.
-    ``example_config_param`` goes to the terminal algorithm only.
-    """
-    options: dict[str, typing.Any] = {"terminal": pipeline_stage.terminal}
-    if pipeline_stage.terminal:
-        options["example_config_param"] = config.example_config_param
-    return options
+        A filter routes each detection by its own top label from that filter:
+
+        * a detection in the filter's ``pass_labels`` goes on to the next
+          pipeline stage;
+        * any other labelled detection is returned with the filter's label,
+          marked non-terminal;
+        * a detection the filter did not label (its crop could not be read) is
+          left out, with a warning.
+
+        The terminal pipeline stage's detections are returned as they are.
+        """
+        log_prefix = f"Pipeline {self.pipeline_slug}"
+        detections_to_return: list[DetectionResponse] = []
+        detector_results: list[DetectionResponse] = []
+        detections_for_next_pipeline_stage: list[DetectionResponse] = []
+
+        # This loop is on the base class so the HTTP path and the worker cannot
+        # differ in how filters and the terminal stage are applied. A subclass
+        # only decides how one algorithm gets its images.
+        for pipeline_stage in self.pipeline_definition.stages:
+            algorithm_key = pipeline_stage.algorithm.get_key()
+            # The detector is the first pipeline stage and creates the detections.
+            # A rule that skips it when the request already carries detections
+            # belongs here.
+            processed_detections = self.run_pipeline_stage(
+                pipeline_stage=pipeline_stage,
+                detections=detections_for_next_pipeline_stage,
+                **stage_inputs,
+            )
+            if pipeline_stage.is_detector:
+                logger.info(
+                    f"{log_prefix}, {algorithm_key}: found "
+                    f"{len(processed_detections)} detections"
+                )
+                detector_results = processed_detections
+                detections_for_next_pipeline_stage = processed_detections
+                continue
+            if pipeline_stage.terminal:
+                logger.info(
+                    f"{log_prefix}, {algorithm_key}: classified "
+                    f"{len(processed_detections)} of {len(detector_results)} "
+                    "detections as the terminal pipeline stage"
+                )
+                detections_to_return += processed_detections
+                continue
+
+            passed_detections: list[DetectionResponse] = []
+            rejected_detections: list[DetectionResponse] = []
+            num_unlabelled = 0
+            for detection in processed_detections:
+                top_label = top_label_for_algorithm(
+                    detection=detection, algorithm_key=algorithm_key
+                )
+                if top_label is None:
+                    num_unlabelled += 1
+                elif top_label in pipeline_stage.pass_labels:
+                    passed_detections.append(detection)
+                else:
+                    rejected_detections.append(detection)
+            if num_unlabelled:
+                logger.warning(
+                    f"{log_prefix}, {algorithm_key}: left out {num_unlabelled} "
+                    "detections that it did not classify"
+                )
+            logger.info(
+                f"{log_prefix}, {algorithm_key}: {len(passed_detections)} of "
+                f"{len(processed_detections)} detections passed the filter "
+                f"{pipeline_stage.pass_labels}"
+            )
+            detections_to_return += rejected_detections
+            detections_for_next_pipeline_stage = passed_detections
+
+        return detections_to_return
 
 
 def top_label_for_algorithm(
@@ -292,127 +392,62 @@ def top_label_for_algorithm(
     return None
 
 
-def run_pipeline_stages(
-    pipeline_definition: PipelineDefinition,
-    detector_results: list[DetectionResponse],
-    config: PipelineConfigRequest,
-    run_pipeline_stage: PipelineStageRunner,
-) -> list[DetectionResponse]:
-    """Run every pipeline stage after the detector, in order, and return the
-    detections to report.
-
-    This is the engine for both the /process path and the worker, so the two
-    paths cannot drift. Only how one pipeline stage runs differs between them,
-    and ``run_pipeline_stage`` supplies that. Each algorithm receives its
-    per-request options from ``pipeline_stage_options``.
-
-    Algorithms annotate the detections they are handed in place, and a filter
-    routes each detection by its own top label from that filter:
-
-    * a detection in the filter's ``pass_labels`` goes on to the next pipeline
-      stage;
-    * any other labelled detection is returned with the filter's label, marked
-      non-terminal;
-    * a detection the filter did not label (its crop could not be read) is left
-      out, with a warning.
-
-    The terminal pipeline stage's detections are returned as they are.
-    """
-    detections_to_return: list[DetectionResponse] = []
-    detections_for_next_pipeline_stage = detector_results
-
-    for pipeline_stage in pipeline_definition.stages_after_detector:
-        algorithm_key = pipeline_stage.algorithm.get_key()
-        processed_detections = run_pipeline_stage(
-            algorithm_class=pipeline_stage.algorithm,
-            detections=detections_for_next_pipeline_stage,
-            options=pipeline_stage_options(
-                config=config, pipeline_stage=pipeline_stage
-            ),
-        )
-        if pipeline_stage.terminal:
-            logger.info(
-                f"{algorithm_key}: classified {len(processed_detections)} of "
-                f"{len(detector_results)} detections as the terminal pipeline stage"
-            )
-            detections_to_return += processed_detections
-            continue
-
-        passed_detections: list[DetectionResponse] = []
-        rejected_detections: list[DetectionResponse] = []
-        num_unlabelled = 0
-        for detection in processed_detections:
-            top_label = top_label_for_algorithm(
-                detection=detection, algorithm_key=algorithm_key
-            )
-            if top_label is None:
-                num_unlabelled += 1
-            elif top_label in pipeline_stage.pass_labels:
-                passed_detections.append(detection)
-            else:
-                rejected_detections.append(detection)
-        if num_unlabelled:
-            logger.warning(
-                f"{algorithm_key}: left out {num_unlabelled} detections that it "
-                "did not classify"
-            )
-        logger.info(
-            f"{algorithm_key}: {len(passed_detections)} of "
-            f"{len(processed_detections)} detections passed the filter "
-            f"{pipeline_stage.pass_labels}"
-        )
-        detections_to_return += rejected_detections
-        detections_for_next_pipeline_stage = passed_detections
-
-    return detections_to_return
-
-
 # ---------------------------------------------------------------------------
 # The /process path: images read from URLs
 # ---------------------------------------------------------------------------
 
 
-def make_pipeline_stage_runner_from_urls(
-    source_images: list[SourceImage],
-) -> PipelineStageRunner:
-    """Return the function that runs one pipeline stage on the /process path. It
-    constructs the algorithm with its options as keyword arguments and reads each
-    crop's image from its URL.
-    """
+class ProcessEndpointPipelineStageRunner(PipelineStageRunner):
+    """Runs a pipeline for one /process request: it builds each algorithm for the
+    request and reads the request's source images by URL."""
+
+    __slots__ = ("source_images",)
+
+    def __init__(
+        self,
+        *,
+        pipeline_definition: PipelineDefinition,
+        pipeline_slug: str,
+        config: PipelineConfigRequest | None = None,
+        source_images: list[SourceImage],
+    ) -> None:
+        super().__init__(
+            pipeline_definition=pipeline_definition,
+            pipeline_slug=pipeline_slug,
+            config=config,
+        )
+        self.source_images = source_images
 
     def run_pipeline_stage(
+        self,
         *,
-        algorithm_class: type[InferenceBaseClass],
+        pipeline_stage: PipelineStage,
         detections: list[DetectionResponse],
-        options: dict[str, typing.Any],
     ) -> list[DetectionResponse]:
-        algorithm: APIMothClassifier = algorithm_class(
-            source_images=source_images,
+        if pipeline_stage.is_detector:
+            detector: APIObjectDetector = pipeline_stage.algorithm(
+                source_images=self.source_images,
+                batch_size=settings.localization_batch_size,
+                num_workers=settings.num_workers,
+                # single=True if len(source_images) == 1 else False,
+                # @TODO solve issues with reading images in multiprocessing
+                single=True,
+            )
+            return detector.run()
+        # This is the one place that maps the request's config onto the
+        # algorithms: example_config_param goes to the terminal algorithm only.
+        request_options = {}
+        if pipeline_stage.terminal:
+            request_options["example_config_param"] = self.config.example_config_param
+        algorithm: APIMothClassifier = pipeline_stage.algorithm(
+            source_images=self.source_images,
             detections=detections,
             batch_size=settings.classification_batch_size,
             num_workers=settings.num_workers,
             # single=True if len(detections) == 1 else False,
             # @TODO solve issues with reading images in multiprocessing
             single=True,
-            **options,
+            terminal=pipeline_stage.terminal,
+            **request_options,
         )
         return algorithm.run()
-
-    return run_pipeline_stage
-
-
-def detect_from_urls(
-    pipeline_definition: PipelineDefinition,
-    source_images: list[SourceImage],
-) -> list[DetectionResponse]:
-    """Run the pipeline's detector on the /process path, reading each source
-    image from its URL, and return its detections.
-    """
-    detector: APIObjectDetector = pipeline_definition.detector(
-        source_images=source_images,
-        batch_size=settings.localization_batch_size,
-        num_workers=settings.num_workers,
-        # single=True if len(source_images) == 1 else False,
-        single=True,  # @TODO solve issues with reading images in multiprocessing
-    )
-    return detector.run()

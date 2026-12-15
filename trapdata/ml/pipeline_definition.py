@@ -16,10 +16,14 @@ model classes it accepts.
 """
 
 import dataclasses
-import typing
 
 from .models.base import InferenceBaseClass
 from .models.localization import ObjectDetector
+
+
+def is_detector_class(algorithm_class: type) -> bool:
+    """True when ``algorithm_class`` is a detector, an ObjectDetector subclass."""
+    return issubclass(algorithm_class, ObjectDetector)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -61,7 +65,7 @@ class PipelineStage:
     @property
     def is_detector(self) -> bool:
         """True when this pipeline stage's algorithm is a detector."""
-        return issubclass(self.algorithm, ObjectDetector)
+        return is_detector_class(self.algorithm)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -141,17 +145,6 @@ class PipelineDefinition:
                     f"An algorithm key may appear only once in a pipeline; "
                     f"{class_names} share the key {algorithm_key!r}"
                 )
-
-    @property
-    def detector(self) -> type[ObjectDetector]:
-        """The detector's class, from the first pipeline stage."""
-        # __post_init__ checks that the first pipeline stage is an ObjectDetector.
-        return typing.cast(type[ObjectDetector], self.stages[0].algorithm)
-
-    @property
-    def stages_after_detector(self) -> tuple[PipelineStage, ...]:
-        """The pipeline stages after the detector, in the order they run."""
-        return self.stages[1:]
 
     @property
     def terminal_algorithm(self) -> type[InferenceBaseClass]:
