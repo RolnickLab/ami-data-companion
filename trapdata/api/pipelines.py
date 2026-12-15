@@ -3,7 +3,8 @@ Which pipelines this service offers and how one runs. The API server and the Ant
 worker both run pipelines through the functions here.
 """
 
-import typing
+
+import torch
 
 from ..common.logs import logger
 from ..ml.pipeline_definition import PipelineDefinition, PipelineStage
@@ -263,8 +264,9 @@ class PipelineStageRunner:
     each has a subclass that implements ``run_pipeline_stage``.
 
     Batch data, such as images and detections, travels as method arguments and
-    return values. ``run_pipeline_stages`` passes its keyword arguments on to
-    ``run_pipeline_stage`` unchanged.
+    return values. ``image_tensors`` maps each source image id to its decoded
+    image, for a path that already holds the images in memory; a path that
+    reads images by URL leaves it as ``None``.
     """
 
     # Subclasses list their own attributes in __slots__ too, so a runner cannot
@@ -287,7 +289,7 @@ class PipelineStageRunner:
         *,
         pipeline_stage: PipelineStage,
         detections: list[DetectionResponse],
-        **stage_inputs: typing.Any,
+        image_tensors: dict[str, torch.Tensor] | None = None,
     ) -> list[DetectionResponse]:
         """Run the algorithm of one pipeline stage.
 
@@ -299,7 +301,7 @@ class PipelineStageRunner:
         raise NotImplementedError
 
     def run_pipeline_stages(
-        self, **stage_inputs: typing.Any
+        self, *, image_tensors: dict[str, torch.Tensor] | None = None
     ) -> list[DetectionResponse]:
         """Run every pipeline stage in order, detector first, and return the
         detections to report.
@@ -331,7 +333,7 @@ class PipelineStageRunner:
             processed_detections = self.run_pipeline_stage(
                 pipeline_stage=pipeline_stage,
                 detections=detections_for_next_pipeline_stage,
-                **stage_inputs,
+                image_tensors=image_tensors,
             )
             if pipeline_stage.is_detector:
                 logger.info(
@@ -423,7 +425,10 @@ class ProcessEndpointPipelineStageRunner(PipelineStageRunner):
         *,
         pipeline_stage: PipelineStage,
         detections: list[DetectionResponse],
+        image_tensors: dict[str, torch.Tensor] | None = None,
     ) -> list[DetectionResponse]:
+        # Each algorithm reads the request's source images by URL through its own
+        # dataset, so image_tensors is not used on this path.
         if pipeline_stage.is_detector:
             detector: APIObjectDetector = pipeline_stage.algorithm(
                 source_images=self.source_images,

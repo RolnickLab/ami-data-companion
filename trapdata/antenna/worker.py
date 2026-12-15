@@ -196,9 +196,7 @@ class AntennaWorkerPipelineStageRunner(PipelineStageRunner):
         self.detect_seconds = 0.0
         self.classify_seconds = 0.0
         return self.run_pipeline_stages(
-            images=images,
-            image_tensors=dict(zip(image_ids, images, strict=True)),
-            image_ids=image_ids,
+            image_tensors=dict(zip(image_ids, images, strict=True))
         )
 
     def run_pipeline_stage(
@@ -206,16 +204,21 @@ class AntennaWorkerPipelineStageRunner(PipelineStageRunner):
         *,
         pipeline_stage: PipelineStage,
         detections: list[DetectionResponse],
-        images: list[torch.Tensor],
-        image_tensors: dict[str, torch.Tensor],
-        image_ids: list[str],
+        image_tensors: dict[str, torch.Tensor] | None = None,
     ) -> list[DetectionResponse]:
+        if image_tensors is None:
+            raise ValueError(
+                "The worker runs pipeline stages on images held in memory; "
+                "pass image_tensors, or call run_batch."
+            )
         algorithm = self.pipeline_algorithms[pipeline_stage.algorithm]
         started = time.perf_counter()
         if pipeline_stage.is_detector:
             assert isinstance(algorithm, APIObjectDetector)
-            processed_detections = algorithm.detect(images=images, image_ids=image_ids)
-            self.n_items = len(images)
+            processed_detections = algorithm.detect(
+                images=list(image_tensors.values()), image_ids=list(image_tensors)
+            )
+            self.n_items = len(image_tensors)
             self.detect_seconds += time.perf_counter() - started
         else:
             assert isinstance(algorithm, APIMothClassifier)
