@@ -5,8 +5,7 @@ One test image goes through the API's /process endpoint, and two go through
 the Antenna worker against a local fake of the Antenna API. The first run
 downloads the detector weights (about 22 MB) and the order classifier weights,
 then caches them. Accuracy is out of scope here; the tests check that every
-detection is inside its image, carries the detector's rotation, and has a
-terminal order classification.
+detection is inside its image and has a terminal order classification.
 """
 
 import pathlib
@@ -42,7 +41,6 @@ def assert_detections_are_classified_orders(
     detector_key = APIAnyBugDetector_YOLO26s_Mixed_v2.get_key()
     for detection in detections:
         test.assertEqual(detection.algorithm.key, detector_key)
-        test.assertIsNotNone(detection.rotation)
         bbox = detection.bbox
         test.assertTrue(0 <= bbox.x1 < bbox.x2 and 0 <= bbox.y1 < bbox.y2, bbox)
         terminal = [c for c in detection.classifications if c.terminal]

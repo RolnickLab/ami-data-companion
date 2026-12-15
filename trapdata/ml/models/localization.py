@@ -2,7 +2,6 @@ import dataclasses
 import hashlib
 import pathlib
 
-import cv2
 import numpy as np
 import torch
 import torchvision
@@ -356,15 +355,13 @@ class YoloDetection:
     """One detection from an oriented-box (OBB) YOLO model.
 
     ``x1, y1, x2, y2`` is the axis-aligned envelope of the rotated box, which is
-    what the classifiers crop. ``rotation`` is the box angle in degrees, in the
-    ``cv2.minAreaRect`` convention. ``score`` is the confidence, in [0, 1].
+    what the classifiers crop. ``score`` is the confidence, in [0, 1].
     """
 
     x1: float
     y1: float
     x2: float
     y2: float
-    rotation: float
     score: float
 
 
@@ -389,8 +386,7 @@ def _corners_to_yolo_detection(
         x2 = max(0.0, min(x2, float(w)))
         y1 = max(0.0, min(y1, float(h)))
         y2 = max(0.0, min(y2, float(h)))
-    angle = float(cv2.minAreaRect(pts)[2])
-    return YoloDetection(x1=x1, y1=y1, x2=x2, y2=y2, rotation=angle, score=float(score))
+    return YoloDetection(x1=x1, y1=y1, x2=x2, y2=y2, score=float(score))
 
 
 def _tensor_to_bgr_numpy(t: torch.Tensor) -> np.ndarray:
@@ -516,9 +512,9 @@ class YoloOBBObjectDetector(ObjectDetector):
         """Turn one Ultralytics result into detections clamped to the image.
 
         The classifiers read axis-aligned crops, so each rotated box becomes its
-        axis-aligned envelope, with the angle kept in ``rotation``. A box with
-        no area after clamping cannot be cropped, so it is dropped and logged.
-        The confidence threshold is already applied inside ``predict``.
+        axis-aligned envelope. A box with no area after clamping cannot be
+        cropped, so it is dropped and logged. The confidence threshold is
+        already applied inside ``predict``.
         """
         if result.obb is None:
             raise TypeError(

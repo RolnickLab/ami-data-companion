@@ -35,8 +35,9 @@ def _ultralytics_result(corners: list[np.ndarray], scores: list[float], shape):
     return result
 
 
-def test_rotated_box_becomes_its_envelope_with_the_angle_kept():
-    # A 10 x 4 rectangle centred at (50, 50), rotated 45 degrees.
+def test_rotated_box_becomes_its_axis_aligned_envelope():
+    # A 10 x 4 rectangle centred at (50, 50), rotated 45 degrees. Its corners
+    # reach (5 + 2) / sqrt(2) = 4.9497 px from the centre along x and along y.
     local = np.array([[-5, -2], [5, -2], [5, 2], [-5, 2]], dtype=np.float32)
     cos_a = sin_a = np.sqrt(0.5)
     rotate = np.array([[cos_a, -sin_a], [sin_a, cos_a]], dtype=np.float32)
@@ -44,11 +45,9 @@ def test_rotated_box_becomes_its_envelope_with_the_angle_kept():
 
     det = _corners_to_yolo_detection(corners, score=0.77)
 
-    assert det.x1 == pytest.approx(corners[:, 0].min())
-    assert det.y1 == pytest.approx(corners[:, 1].min())
-    assert det.x2 == pytest.approx(corners[:, 0].max())
-    assert det.y2 == pytest.approx(corners[:, 1].max())
-    assert abs(det.rotation) > 1.0
+    assert (det.x1, det.y1, det.x2, det.y2) == pytest.approx(
+        (45.0503, 45.0503, 54.9497, 54.9497), abs=1e-4
+    )
     assert det.score == pytest.approx(0.77)
 
 

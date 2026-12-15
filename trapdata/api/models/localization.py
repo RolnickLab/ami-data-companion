@@ -124,6 +124,6 @@ class APIAnyBugDetector_YOLO26s_Mixed_v2(
         for image_id, detections in zip(item_ids, batch_output):
             for d in detections:
                 bbox = BoundingBox(x1=d.x1, y1=d.y1, x2=d.x2, y2=d.y2)
-                detection = self.make_detection(image_id, bbox, seconds_per_item)
-                detection.rotation = d.rotation
-                self.results.append(detection)
+                self.results.append(
+                    self.make_detection(image_id, bbox, seconds_per_item)
+                )
