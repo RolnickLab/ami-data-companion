@@ -39,7 +39,7 @@ def get_test_image_urls(
             and differs between checkouts.
 
     Returns:
-        List of image URLs from the file server
+        List of image URLs from the file server, in filename order
     """
     images_dir = test_images_dir / subdir
     if filenames is None:
@@ -89,7 +89,7 @@ def get_pipeline_class(
     Returns:
         APIMothClassifier class for the specified pipeline
     """
-    return PIPELINE_CHOICES[slug]
+    return PIPELINE_CHOICES[slug].terminal
 
 
 @contextmanager
