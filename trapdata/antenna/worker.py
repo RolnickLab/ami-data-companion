@@ -24,6 +24,7 @@ from trapdata.api.pipelines import (
 )
 from trapdata.api.schemas import (
     DetectionResponse,
+    PipelineConfigRequest,
     PipelineResultsResponse,
     SourceImageResponse,
 )
@@ -244,6 +245,7 @@ def _process_batch(
     batch: dict,
     batch_num: int,
     pipeline_stage_runner: AntennaWorkerPipelineStageRunner,
+    pipeline_config: PipelineConfigRequest | None = None,
 ) -> tuple[int, int, list[AntennaTaskResult], float, float]:
     """Process a single batch of images through the pipeline stages that
     ``pipeline_stage_runner`` runs, the same loop the /process path uses.
@@ -258,6 +260,7 @@ def _process_batch(
         batch: Dictionary with images, image_ids, reply_subjects, image_urls, failed_items
         batch_num: 0-based batch index (for logging)
         pipeline_stage_runner: The job's runner, with every algorithm loaded
+        pipeline_config: Pipeline config received from Antenna task (may be None)
 
     Returns:
         (n_items, n_detections, batch_results, detect_time, classify_time)
@@ -316,6 +319,7 @@ def _process_batch(
                 source_images=[source_image],
                 detections=image_detections[image_id],
                 total_time=batch_elapsed / len(image_ids),
+                config=pipeline_config or PipelineConfigRequest(),
             )
             batch_results.append(
                 AntennaTaskResult(
@@ -437,6 +441,7 @@ def _process_job(
                 batch=batch,
                 batch_num=i,
                 pipeline_stage_runner=pipeline_stage_runner,
+                pipeline_config=batch.get("config"),
             )
             items += n_items
             total_detections += n_detections
