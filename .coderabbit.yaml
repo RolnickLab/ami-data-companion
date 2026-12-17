@@ -1,0 +1,12 @@
+# CodeRabbit reviews run only when someone asks for one, so the review quota is
+# spent on the pull requests and commits that need it.
+#
+# To ask for a review, comment on the pull request:
+#   @coderabbitai review        reviews the changes since the last review
+#   @coderabbitai full review   reviews the whole pull request from the start
+#
+# Reference: https://docs.coderabbit.ai/pr-reviews/when-reviews-run
+reviews:
+  auto_review:
+    enabled: false
+    auto_incremental_review: false

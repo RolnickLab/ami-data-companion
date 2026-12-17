@@ -3,7 +3,7 @@ name = "trapdata"
 version = "0.6.0"
 description = "Companion software for automated insect monitoring stations"
 authors = [{ name = "Michael Bunsen", email = "notbot@gmail.com" }]
-license = { text = "MIT" }
+license = "AGPL-3.0-only"
 readme = "README.md"
 requires-python = ">=3.10,<3.13"
 urls = { Homepage = "https://github.com/RolnickLab/ami-data-companion", Repository = "https://github.com/RolnickLab/ami-data-companion" }
@@ -31,6 +31,11 @@ dependencies = [
     "torch>=2.5",
     "torchvision>=0.20",
     "typer>=0.12.3,<1",
+    # The build of Ultralytics that its authors publish for servers: the same
+    # code as the "ultralytics" package, but it depends on
+    # opencv-python-headless, which needs no display libraries. YOLO26
+    # checkpoints, such as the AnyBug detector, need version 8.4.
+    "ultralytics-opencv-headless>=8.4",
     "uvicorn>=0.20",
 ]
 
