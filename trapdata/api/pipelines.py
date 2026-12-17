@@ -23,7 +23,11 @@ from .models.classification import (
     MothClassifierTuringKenyaUganda,
     MothClassifierUKDenmark,
 )
-from .models.localization import APIMothDetector, APIObjectDetector
+from .models.localization import (
+    APIAnyBugDetector_YOLO26s_Mixed_v2,
+    APIMothDetector,
+    APIObjectDetector,
+)
 from .schemas import (
     AlgorithmCategoryMapResponse,
     AlgorithmConfigResponse,
@@ -40,12 +44,21 @@ from .schemas import (
 
 
 MOTH_DETECTOR = PipelineStage(algorithm=APIMothDetector)
+ANYBUG_DETECTOR = PipelineStage(algorithm=APIAnyBugDetector_YOLO26s_Mixed_v2)
 
 # The binary moth/non-moth filter used by every species pipeline: only "moth"
 # detections go on; the rest are returned with the non-moth label.
 MOTH_FILTER = PipelineStage(
     algorithm=MothClassifierBinary,
     pass_labels=(MothClassifierBinary.positive_binary_label,),
+)
+
+
+# The order filter: only detections the Insect Order Classifier labels
+# Lepidoptera (moths and butterflies) go on; the rest are returned with their
+# order label.
+LEPIDOPTERA_ORDER_FILTER = PipelineStage(
+    algorithm=InsectOrderClassifier, pass_labels=("Lepidoptera",)
 )
 
 
@@ -57,6 +70,27 @@ def _species_pipeline(classifier_class: type[APIMothClassifier]) -> PipelineDefi
             MOTH_FILTER,
             PipelineStage(algorithm=classifier_class, terminal=True),
         )
+    )
+
+
+def _anybug_species_pipeline(
+    classifier_class: type[APIMothClassifier],
+) -> PipelineDefinition:
+    """A pipeline that detects any insect, keeps the detections classified as
+    Lepidoptera, then classifies those to species."""
+    return PipelineDefinition(
+        stages=(
+            ANYBUG_DETECTOR,
+            LEPIDOPTERA_ORDER_FILTER,
+            PipelineStage(algorithm=classifier_class, terminal=True),
+        ),
+        name=f"{classifier_class.name} with AnyBug Mixed v2 Detector",
+        description=(
+            "Finds any insect with the AnyBug Mixed v2 detector, then classifies "
+            "each detection to one of 16 insect orders. Moths and butterflies "
+            f"(Lepidoptera) are identified to species with the {classifier_class.name}; "
+            "other insects are returned with their order."
+        ),
     )
 
 
@@ -82,6 +116,39 @@ PIPELINE_CHOICES: dict[str, PipelineDefinition] = {
             MOTH_DETECTOR,
             PipelineStage(algorithm=InsectOrderClassifier, terminal=True),
         )
+    ),
+    "insect_orders_2025_global_moths_2024": PipelineDefinition(
+        stages=(
+            MOTH_DETECTOR,
+            LEPIDOPTERA_ORDER_FILTER,
+            PipelineStage(algorithm=MothClassifierGlobal, terminal=True),
+        ),
+        name=f"{MothClassifierGlobal.name} with Insect Order Filter",
+        description=(
+            "Classifies each detection to one of 16 insect orders. Moths and "
+            "butterflies (Lepidoptera) are identified to species with the "
+            f"{MothClassifierGlobal.name}; other insects are returned with "
+            "their order."
+        ),
+    ),
+    "anybug_mixed_v2_insect_orders_2025": PipelineDefinition(
+        stages=(
+            ANYBUG_DETECTOR,
+            PipelineStage(algorithm=InsectOrderClassifier, terminal=True),
+        ),
+        name="Insect Order Classifier with AnyBug Mixed v2 Detector",
+        description=(
+            "Finds any insect with the AnyBug Mixed v2 detector, which is trained "
+            "on moth-sheet, sticky-card and natural photos, then classifies each "
+            "detection to one of 16 insect orders."
+        ),
+    ),
+    "anybug_mixed_v2_global_moths_2024": _anybug_species_pipeline(MothClassifierGlobal),
+    "anybug_mixed_v2_quebec_vermont_moths_2023": _anybug_species_pipeline(
+        MothClassifierQuebecVermont
+    ),
+    "anybug_mixed_v2_uk_denmark_moths_2023": _anybug_species_pipeline(
+        MothClassifierUKDenmark
     ),
 }
 
@@ -189,7 +256,8 @@ def make_algorithm_config_response(
         task_type=algorithm.task_type,
         description=algorithm.description,
         category_map=category_map,
-        uri=resolve_model_url(algorithm.weights_path),
+        # A published model card says more than a link to the weights file.
+        uri=algorithm.model_card_url or resolve_model_url(algorithm.weights_path),
     )
 
 
@@ -374,7 +442,7 @@ class PipelineStageRunner:
                 )
                 if top_label is None:
                     num_unlabelled += 1
-                elif top_label in pipeline_stage.pass_labels:
+                elif pipeline_stage.passes_label(label=top_label):
                     passed_detections.append(detection)
                 else:
                     rejected_detections.append(detection)

@@ -10,6 +10,7 @@ The tests pin these rules:
   each detection by its own label;
 * a filter returns the detections it rejects with its own label marked
   non-terminal, and leaves out the detections it did not classify;
+* every registered filter passes only labels its algorithm can predict;
 * on the /process path, the request's options reach the terminal algorithm only;
 * the /process path and the worker run pipeline stages with the same result.
 """
@@ -97,6 +98,22 @@ def test_config_response_name_comes_from_the_pipeline_or_its_terminal():
         terminal_algorithm.description,
     )
     assert [a.key for a in unnamed.algorithms] == ["stub-detector", "filter", "species"]
+
+
+def test_algorithm_link_is_the_model_card_when_one_is_published():
+    """An algorithm with a published model card links to it; the others link to
+    their weights file."""
+    with_card = stub_terminal({}, model_card_url="https://doi.org/10.0000/example")
+    without_card = stub_terminal({})
+
+    assert (
+        pipelines.make_algorithm_config_response(with_card()).uri
+        == "https://doi.org/10.0000/example"
+    )
+    assert (
+        pipelines.make_algorithm_config_response(without_card()).uri
+        == without_card.weights_path
+    )
 
 
 def test_every_pipeline_advertises_a_distinct_name():
@@ -196,6 +213,36 @@ def test_filter_leaves_out_detections_it_did_not_classify():
     )
 
     assert [d.source_image_id for d in returned] == ["d0"]
+
+
+def test_registered_filters_pass_only_labels_their_algorithm_can_predict():
+    """A pass label that matches none of the model's labels would turn every
+    detection away without an error. Reads each filter algorithm's label file,
+    not its weights."""
+    filter_stages = [
+        (pipeline_slug, pipeline_stage)
+        for pipeline_slug, pipeline_definition in PIPELINE_CHOICES.items()
+        for pipeline_stage in pipeline_definition.stages
+        if pipeline_stage.pass_labels is not None
+    ]
+    assert filter_stages
+    for pipeline_slug, pipeline_stage in filter_stages:
+        algorithm_class = pipeline_stage.algorithm
+        # get_labels reads only class attributes, so no weights are loaded.
+        labels = algorithm_class.__new__(algorithm_class).get_labels(
+            algorithm_class.labels_path
+        )
+        # Each pass label must match exactly one of the model's labels, by
+        # the filter's own letter-case rule.
+        matched_labels = [
+            label
+            for label in labels.values()
+            if pipeline_stage.passes_label(label=label)
+        ]
+        assert len(matched_labels) == len(pipeline_stage.pass_labels), (
+            f"{pipeline_slug}: pass labels {pipeline_stage.pass_labels} match "
+            f"the model labels {matched_labels}"
+        )
 
 
 def test_request_config_reaches_only_the_terminal_algorithm():
