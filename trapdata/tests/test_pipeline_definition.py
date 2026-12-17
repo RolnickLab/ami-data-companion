@@ -60,29 +60,33 @@ RULE_VIOLATIONS = {
         ValueError,
         "detector pipeline stage takes no pass_labels and is not terminal",
     ),
-    "no terminal stage": (
+    "detector only": (
         lambda: PipelineDefinition((DETECTOR,)),
         ValueError,
-        "last pipeline stage must be a classifier with terminal=True",
+        "needs at least one pipeline stage after the detector",
     ),
-    "last stage not terminal": (
-        lambda: PipelineDefinition((DETECTOR, MOTH_FILTER)),
-        ValueError,
-        "last pipeline stage must be a classifier with terminal=True",
-    ),
-    "middle stage neither filter nor terminal": (
-        lambda: PipelineDefinition(
-            (DETECTOR, PipelineStage(MothNonMothClassifier), SPECIES)
-        ),
-        ValueError,
-        r"Pipeline stage 2 \(MothNonMothClassifier\) is neither a filter",
-    ),
-    "terminal stage not last": (
+    "two terminal stages": (
         lambda: PipelineDefinition(
             (DETECTOR, PipelineStage(MothNonMothClassifier, terminal=True), SPECIES)
         ),
         ValueError,
         r"Pipeline stage 2 \(MothNonMothClassifier\) is terminal but not last",
+    ),
+    "terminal stage not last": (
+        lambda: PipelineDefinition(
+            (
+                DETECTOR,
+                PipelineStage(MothNonMothClassifier, terminal=True),
+                PipelineStage(GlobalMothSpeciesClassifier),
+            )
+        ),
+        ValueError,
+        r"Pipeline stage 2 \(MothNonMothClassifier\) is terminal but not last",
+    ),
+    "no terminal stage and no name": (
+        lambda: PipelineDefinition((DETECTOR, PipelineStage(MothNonMothClassifier))),
+        ValueError,
+        "must set name and description",
     ),
     "algorithm used twice": (
         lambda: PipelineDefinition(
