@@ -139,3 +139,26 @@ RULE_VIOLATIONS = {
 def test_definition_rejects_each_rule_violation(make_definition, error, message):
     with pytest.raises(error, match=message):
         make_definition()
+
+
+def test_filter_matches_pass_labels_without_regard_to_letter_case():
+    """A pass label typed in another letter case than the model's label still
+    passes the detection. With a case-sensitive match it would pass nothing,
+    and every detection would stop at the filter without an error."""
+    pipeline_stage = PipelineStage(
+        algorithm=MothNonMothClassifier, pass_labels=("MOTH",)
+    )
+    assert pipeline_stage.passes_label(label="moth")
+    assert not pipeline_stage.passes_label(label="nonmoth")
+
+
+def test_filter_can_require_the_exact_letter_case():
+    """A model whose labels differ only by letter case needs an exact match,
+    which ``pass_labels_case_sensitive`` turns on."""
+    pipeline_stage = PipelineStage(
+        algorithm=MothNonMothClassifier,
+        pass_labels=("moth",),
+        pass_labels_case_sensitive=True,
+    )
+    assert pipeline_stage.passes_label(label="moth")
+    assert not pipeline_stage.passes_label(label="Moth")

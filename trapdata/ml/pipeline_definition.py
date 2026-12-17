@@ -10,7 +10,8 @@ The shape of a processing pipeline, named by ML-layer model classes.
   pipeline stage sees.
 - A pipeline stage with ``pass_labels`` is a filter. Detections whose top label
   from it is one of the pass labels go on to the next pipeline stage. The rest
-  are returned with that label, marked non-terminal.
+  are returned with that label, marked non-terminal. The comparison ignores
+  letter case unless the pipeline stage sets ``pass_labels_case_sensitive``.
 - A pipeline stage after the detector without ``pass_labels`` labels every
   detection it receives and passes all of them on.
 - A terminal pipeline stage is optional. When a pipeline has one, it comes last
@@ -41,6 +42,10 @@ class PipelineStage:
     algorithm: type[InferenceBaseClass]
     pass_labels: tuple[str, ...] | None = None
     terminal: bool = False
+    # Pass labels match a model's labels without regard to letter case, so a
+    # label typed as "lepidoptera" still passes "Lepidoptera". Set this for a
+    # model whose labels differ only by case.
+    pass_labels_case_sensitive: bool = False
 
     def __post_init__(self) -> None:
         if not (
@@ -68,6 +73,17 @@ class PipelineStage:
                 "terminal=True; a filter passes detections on, so it cannot be "
                 "the terminal pipeline stage"
             )
+
+    def passes_label(self, label: str) -> bool:
+        """True when a detection with this top label goes on to the next
+        pipeline stage. Always False for a pipeline stage that is not a filter."""
+        if self.pass_labels is None:
+            return False
+        if self.pass_labels_case_sensitive:
+            return label in self.pass_labels
+        return label.casefold() in {
+            pass_label.casefold() for pass_label in self.pass_labels
+        }
 
     @property
     def is_detector(self) -> bool:
