@@ -601,6 +601,11 @@ class AnyBugObjectDetector_YOLO26s_Mixed_v2(YoloOBBObjectDetector):
     A YOLO26s-OBB trained at 1600 px on a mix of moth-sheet, sticky-card and
     natural or DSLR photos, so it is not limited to light-trap captures.
 
+    The model predicts one class, "creature", so a detection says only that
+    something is there and where. It does not say what kind of insect it is:
+    order and species labels come from the classifiers that follow the
+    detector in a pipeline.
+
     The weights are a copy of trained_models/Anybug-Mixed-v2-0.pt from
     Digital-Naturalism-Laboratories/Mothbot_Process at commit 889da44
     (same SHA-256 as weights_sha256). They are licensed under AGPL-3.0, as the
