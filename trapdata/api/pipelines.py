@@ -7,7 +7,6 @@ worker both run pipelines through the code here.
 import torch
 
 from ..common.logs import logger
-from ..ml.models.localization import ANYBUG_EXTRA_INSTALL_HINT, ultralytics_installed
 from ..ml.pipeline_definition import PipelineDefinition, PipelineStage
 from ..ml.utils import resolve_model_url
 from . import settings
@@ -66,8 +65,7 @@ def _species_pipeline(classifier_class: type[APIMothClassifier]) -> PipelineDefi
     )
 
 
-# Pipelines that need only the base install.
-CORE_PIPELINE_CHOICES: dict[str, PipelineDefinition] = {
+PIPELINE_CHOICES: dict[str, PipelineDefinition] = {
     "panama_moths_2023": _species_pipeline(MothClassifierPanama),
     "panama_moths_2024": _species_pipeline(MothClassifierPanama2024),
     "quebec_vermont_moths_2023": _species_pipeline(MothClassifierQuebecVermont),
@@ -90,11 +88,6 @@ CORE_PIPELINE_CHOICES: dict[str, PipelineDefinition] = {
             PipelineStage(algorithm=InsectOrderClassifier, terminal=True),
         )
     ),
-}
-
-# Pipelines whose detector runs on Ultralytics, which the ``anybug`` extra
-# installs. They are offered only where it is installed.
-ANYBUG_PIPELINE_CHOICES: dict[str, PipelineDefinition] = {
     "anybug_mixed_v2_insect_orders_2025": PipelineDefinition(
         stages=(
             ANYBUG_DETECTOR,
@@ -108,32 +101,6 @@ ANYBUG_PIPELINE_CHOICES: dict[str, PipelineDefinition] = {
         ),
     ),
 }
-
-
-def build_pipeline_choices(
-    *, include_anybug_pipelines: bool
-) -> dict[str, PipelineDefinition]:
-    """Return the registry of pipelines this service can offer, keyed by slug.
-
-    The AnyBug pipelines are included only when asked for, because their
-    detector cannot load without the ``anybug`` extra.
-    """
-    pipeline_choices = dict(CORE_PIPELINE_CHOICES)
-    if include_anybug_pipelines:
-        pipeline_choices.update(ANYBUG_PIPELINE_CHOICES)
-    return pipeline_choices
-
-
-_anybug_pipelines_available = ultralytics_installed()
-PIPELINE_CHOICES: dict[str, PipelineDefinition] = build_pipeline_choices(
-    include_anybug_pipelines=_anybug_pipelines_available
-)
-if not _anybug_pipelines_available:
-    logger.info(
-        "Ultralytics is not installed, so the AnyBug pipelines are not offered: "
-        f"{', '.join(ANYBUG_PIPELINE_CHOICES)}. To offer them, run: "
-        f"{ANYBUG_EXTRA_INSTALL_HINT}"
-    )
 
 
 def _require_api_pipeline_stage_classes(
@@ -157,12 +124,7 @@ def _require_api_pipeline_stage_classes(
             )
 
 
-# Every registered pipeline is checked, including the ones not offered here, so
-# a mistake in one shows up in every environment.
-for _pipeline_slug, _pipeline_definition in {
-    **CORE_PIPELINE_CHOICES,
-    **ANYBUG_PIPELINE_CHOICES,
-}.items():
+for _pipeline_slug, _pipeline_definition in PIPELINE_CHOICES.items():
     _require_api_pipeline_stage_classes(
         pipeline_slug=_pipeline_slug, pipeline_definition=_pipeline_definition
     )
@@ -199,25 +161,10 @@ def select_pipelines(
     unknown = [slug for slug in slugs if slug not in PIPELINE_CHOICES]
     if unknown:
         where = " in the AMI_PIPELINES setting" if from_setting else ""
-        # A registered pipeline that is missing only its optional dependency
-        # gets the install command, not a list of valid names.
-        needs_anybug_extra = [
-            slug for slug in unknown if slug in ANYBUG_PIPELINE_CHOICES
-        ]
-        not_registered = [slug for slug in unknown if slug not in needs_anybug_extra]
-        problems = []
-        if not_registered:
-            problems.append(
-                f"Unknown pipeline(s){where}: {', '.join(not_registered)}. "
-                f"Must be one of: {', '.join(PIPELINE_CHOICES)}."
-            )
-        if needs_anybug_extra:
-            problems.append(
-                f"Pipeline(s){where} {', '.join(needs_anybug_extra)} need the "
-                f"anybug extra, which is not installed. Install it with: "
-                f"{ANYBUG_EXTRA_INSTALL_HINT}"
-            )
-        raise ValueError(" ".join(problems))
+        raise ValueError(
+            f"Unknown pipeline(s){where}: {', '.join(unknown)}. "
+            f"Must be one of: {', '.join(PIPELINE_CHOICES)}"
+        )
     return {slug: PIPELINE_CHOICES[slug] for slug in slugs}
 
 

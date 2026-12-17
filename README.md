@@ -34,7 +34,18 @@ Optionally test the installation with the following command
 ami test pipeline
 ```
 
-The YOLO detectors, such as AnyBug, need the `anybug` extra: `pip install "trapdata[anybug]"`, or `uv sync --extra anybug`. Servers that run them should install with `uv` (see below). The lock file keeps only the headless build of OpenCV. A plain `pip install` also installs the GUI build of OpenCV, which can fail to import on a machine without display libraries.
+### OpenCV on a pip install
+
+The AnyBug detector runs on [Ultralytics](https://docs.ultralytics.com/), which depends on `opencv-python`. That build of OpenCV needs display libraries (such as `libGL`) and fails to import on a server that does not have them. This package also depends on `opencv-python-headless`, which provides the same `cv2` module without them.
+
+`pip` installs both builds into the same `cv2` folder. On a desktop this works. On a server, or if `import cv2` fails, keep only the headless build:
+
+```sh
+pip uninstall -y opencv-python opencv-python-headless
+pip install "opencv-python-headless>=4.6,<5"
+```
+
+An install with `uv sync` (see below) does not need this step: the lock file leaves `opencv-python` out.
 
 ## Installation (for developers)
 
@@ -251,10 +262,10 @@ A pipeline has three kinds of pipeline stage, in this order:
 
 An algorithm, identified by its key, may appear only once in a pipeline, because each detection keeps one label per algorithm key. The detector must subclass `APIObjectDetector` and every classifier must subclass `APIMothClassifier`. A pipeline that breaks a rule raises an error that names the rule when `trapdata/api/pipelines.py` is imported, so the service does not start.
 
-To add a pipeline from existing algorithms, add an entry to `CORE_PIPELINE_CHOICES`, from which `PIPELINE_CHOICES` is built. This example detects insects, keeps the moths, and classifies them with the global species model:
+To add a pipeline from existing algorithms, add an entry to `PIPELINE_CHOICES`. This example detects insects, keeps the moths, and classifies them with the global species model:
 
 ```python
-CORE_PIPELINE_CHOICES = {
+PIPELINE_CHOICES = {
     # ...
     "my_global_moths": PipelineDefinition(
         stages=(
@@ -275,7 +286,11 @@ To add a detector:
 2. Add an API class in `trapdata/api/models/localization.py` that lists `APIObjectDetector` first and the new class second, and implements `save_results` for its output. The inherited `detect()` and `run()` then work on both the worker and the `/process` paths.
 3. Add a `PipelineStage` constant for it next to `MOTH_DETECTOR` in `trapdata/api/pipelines.py`, and use that constant in new `PIPELINE_CHOICES` entries.
 
-The AnyBug detector runs on Ultralytics, which is AGPL-licensed and large, so it is an optional dependency. Install it with `pip install "trapdata[anybug]"` or `uv sync --extra anybug`. Without it the AnyBug pipelines, listed in `ANYBUG_PIPELINE_CHOICES`, are not offered, and naming one in `AMI_PIPELINES` stops the service with the install command. A new detector that needs an optional dependency follows the same pattern: its pipelines go in their own registry that is added only when the dependency can be imported.
+The AnyBug detector is an oriented-box (OBB) YOLO model that runs on Ultralytics. `YoloOBBObjectDetector` in `trapdata/ml/models/localization.py` holds the shared logic, so a new YOLO OBB detector is a subclass that sets its weights, their SHA-256 and its thresholds. The helpers it uses are public and can be used on their own:
+
+- `obb_corners_to_xyxy(corners, image_shape=None)` converts the 4 corners of a rotated box to an upright `(x1, y1, x2, y2)` box in whole pixels, clamped to the image when its shape is given.
+- `rgb_tensor_to_bgr_array(image)` converts an RGB tensor in [0, 1] to the BGR `uint8` array that Ultralytics and OpenCV expect.
+- `load_ultralytics_yolo(weights_path, expected_sha256)` loads a checkpoint only if its checksum matches, with the online features of Ultralytics turned off.
 
 ## Running the Antenna Worker
 

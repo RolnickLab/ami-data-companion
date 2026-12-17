@@ -12,7 +12,6 @@ import pathlib
 from unittest import TestCase
 from unittest.mock import MagicMock
 
-import pytest
 import torch
 from fastapi.testclient import TestClient
 
@@ -25,17 +24,7 @@ from trapdata.api.models.classification import InsectOrderClassifier
 from trapdata.api.schemas import DetectionResponse
 from trapdata.api.tests.image_server import StaticFileTestServer
 from trapdata.api.tests.utils import get_test_images, patch_antenna_api_requests
-from trapdata.ml.models.localization import (
-    ANYBUG_EXTRA_INSTALL_HINT,
-    ultralytics_installed,
-)
 from trapdata.tests import TEST_IMAGES_BASE_PATH
-
-# The pipeline is registered only where Ultralytics is installed.
-pytestmark = pytest.mark.skipif(
-    not ultralytics_installed(),
-    reason=f"Ultralytics is not installed; install it with {ANYBUG_EXTRA_INSTALL_HINT}",
-)
 
 SLUG = "anybug_mixed_v2_insect_orders_2025"
 

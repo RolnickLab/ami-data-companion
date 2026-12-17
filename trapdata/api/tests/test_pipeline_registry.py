@@ -14,8 +14,6 @@ The tests pin these rules:
 * the /process path and the worker run pipeline stages with the same result.
 """
 
-import importlib.util
-
 import pytest
 import torch
 
@@ -32,10 +30,7 @@ from trapdata.api.tests.stub_algorithms import (
     stub_terminal,
 )
 from trapdata.ml.models.classification import GlobalMothSpeciesClassifier
-from trapdata.ml.models.localization import (
-    MothObjectDetector_FasterRCNN_2023,
-    ultralytics_installed,
-)
+from trapdata.ml.models.localization import MothObjectDetector_FasterRCNN_2023
 from trapdata.ml.pipeline_definition import PipelineDefinition, PipelineStage
 
 # ---------------------------------------------------------------------------
@@ -117,30 +112,6 @@ def test_every_pipeline_advertises_a_distinct_name():
             f"{advertised!r}; set PipelineDefinition.name on one of them"
         )
         slug_by_name[advertised] = slug
-
-
-def test_registry_leaves_out_the_anybug_pipelines_without_ultralytics(monkeypatch):
-    """A deployment without the anybug extra must still start, so its registry
-    holds only the pipelines whose algorithms it can load."""
-    real_find_spec = importlib.util.find_spec
-
-    def find_spec_without_ultralytics(name, *args, **kwargs):
-        if name == "ultralytics":
-            return None
-        return real_find_spec(name, *args, **kwargs)
-
-    monkeypatch.setattr(importlib.util, "find_spec", find_spec_without_ultralytics)
-
-    assert not ultralytics_installed()
-    pipeline_choices = pipelines.build_pipeline_choices(
-        include_anybug_pipelines=ultralytics_installed()
-    )
-    assert pipeline_choices == pipelines.CORE_PIPELINE_CHOICES
-    assert pipelines.ANYBUG_PIPELINE_CHOICES
-    assert not set(pipeline_choices) & set(pipelines.ANYBUG_PIPELINE_CHOICES)
-
-    with_anybug = pipelines.build_pipeline_choices(include_anybug_pipelines=True)
-    assert set(pipelines.ANYBUG_PIPELINE_CHOICES) <= set(with_anybug)
 
 
 # ---------------------------------------------------------------------------

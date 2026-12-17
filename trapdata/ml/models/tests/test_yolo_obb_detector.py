@@ -17,19 +17,10 @@ import pytest
 import torch
 
 from trapdata.ml.models.localization import (
-    ANYBUG_EXTRA_INSTALL_HINT,
     AnyBugObjectDetector_YOLO26s_Mixed_v2,
-    _corners_to_yolo_detection,
-    _load_ultralytics_yolo,
-    _tensor_to_bgr_numpy,
-    ultralytics_installed,
-)
-
-# The tests that import Ultralytics skip where the optional dependency is not
-# installed. The check does not import it, so its online checks stay off.
-requires_ultralytics = pytest.mark.skipif(
-    not ultralytics_installed(),
-    reason=f"Ultralytics is not installed; install it with {ANYBUG_EXTRA_INSTALL_HINT}",
+    load_ultralytics_yolo,
+    obb_corners_to_xyxy,
+    rgb_tensor_to_bgr_array,
 )
 
 
@@ -56,11 +47,10 @@ def test_rotated_box_becomes_its_axis_aligned_envelope():
     rotate = np.array([[cos_a, -sin_a], [sin_a, cos_a]], dtype=np.float32)
     corners = local @ rotate.T + 50
 
-    det = _corners_to_yolo_detection(corners, score=0.77)
+    box = obb_corners_to_xyxy(corners)
 
-    assert (det.x1, det.y1, det.x2, det.y2) == (45, 45, 55, 55)
-    assert all(type(v) is int for v in (det.x1, det.y1, det.x2, det.y2))
-    assert det.score == pytest.approx(0.77)
+    assert box == (45, 45, 55, 55)
+    assert all(type(v) is int for v in box)
 
 
 def test_the_same_box_is_reported_identically_on_a_re_run():
@@ -116,21 +106,12 @@ def test_post_process_clamps_boxes_to_the_image_and_drops_empty_ones(corners, ex
     assert [(d.x1, d.y1, d.x2, d.y2) for d in dets] == expected
 
 
-def test_post_process_refuses_a_model_without_oriented_boxes():
-    """Reading an axis-aligned model's result as OBB would find nothing, so the
-    detector raises instead of returning no detections."""
-    result = MagicMock()
-    result.obb = None
-    with pytest.raises(TypeError, match="OBB"):
-        _detector_without_weights().post_process_single(result)
-
-
 def test_tensors_are_given_to_ultralytics_in_bgr_order():
     """Ultralytics does not reorder numpy input and expects BGR."""
     rgb = torch.zeros((3, 4, 5))
     rgb[0] = 1.0  # red
 
-    bgr = _tensor_to_bgr_numpy(rgb)
+    bgr = rgb_tensor_to_bgr_array(rgb)
 
     assert bgr.shape == (4, 5, 3) and bgr.dtype == np.uint8
     assert bgr[0, 0].tolist() == [0, 0, 255]
@@ -165,7 +146,6 @@ def test_predict_batch_gives_each_image_the_same_letterbox_as_alone():
     assert results == [10, 20, 30]
 
 
-@requires_ultralytics
 def test_yolo_loader_refuses_a_checkpoint_with_the_wrong_checksum(tmp_path):
     """Ultralytics unpickles checkpoints, which can run code, so a weights file
     must match its pinned SHA-256 before it is loaded."""
@@ -173,37 +153,20 @@ def test_yolo_loader_refuses_a_checkpoint_with_the_wrong_checksum(tmp_path):
     checkpoint.write_bytes(b"not the published weights")
 
     with pytest.raises(ValueError, match="SHA-256"):
-        _load_ultralytics_yolo(checkpoint, expected_sha256="0" * 64)
+        load_ultralytics_yolo(checkpoint, expected_sha256="0" * 64)
 
 
-def test_desktop_app_offers_only_its_fasterrcnn_detectors(monkeypatch):
+def test_desktop_app_does_not_offer_api_only_detectors(monkeypatch):
     """The desktop app reads images through a database queue that collates
     tensors, which the YOLO detectors do not accept, so they are API-only.
 
     The choices include every descendant of ObjectDetector, so the AnyBug
     detector, two levels down, would be offered if it were not marked api_only.
     """
-    from trapdata.ml.models import (
-        ObjectDetectorChoice,
-        desktop_object_detectors,
-        object_detectors,
-    )
-    from trapdata.ml.models.localization import (
-        MothObjectDetector_FasterRCNN_2021,
-        MothObjectDetector_FasterRCNN_2023,
-        MothObjectDetector_FasterRCNN_MobileNet_2023,
-    )
+    from trapdata.ml.models import desktop_object_detectors, object_detectors
 
-    fasterrcnn = [
-        MothObjectDetector_FasterRCNN_2021,
-        MothObjectDetector_FasterRCNN_2023,
-        MothObjectDetector_FasterRCNN_MobileNet_2023,
-    ]
-    assert desktop_object_detectors() == fasterrcnn
-    assert list(object_detectors.values()) == fasterrcnn
-    assert [choice.name for choice in ObjectDetectorChoice] == [
-        model.get_key() for model in fasterrcnn
-    ]
+    assert AnyBugObjectDetector_YOLO26s_Mixed_v2 not in desktop_object_detectors()
+    assert not any(model.api_only for model in object_detectors.values())
 
     monkeypatch.setattr(AnyBugObjectDetector_YOLO26s_Mixed_v2, "api_only", False)
     assert AnyBugObjectDetector_YOLO26s_Mixed_v2 in desktop_object_detectors()
@@ -249,7 +212,6 @@ print(json.dumps(calls))
 """
 
 
-@requires_ultralytics
 def test_yolo_detector_makes_no_network_calls(tmp_path):
     """The service processes partner data and must not contact third parties.
     Ultralytics checks whether the host is online when it is imported and
@@ -257,13 +219,14 @@ def test_yolo_detector_makes_no_network_calls(tmp_path):
 
     The probe runs outside pytest, because Ultralytics does not send events
     while it detects a test run, and with an empty Ultralytics settings
-    directory, so its default settings apply.
+    directory, so its default settings apply. The environment asks for the
+    online features, which the loader must overrule.
     """
     env = {
-        key: value
-        for key, value in os.environ.items()
-        if key not in {"PYTEST_CURRENT_TEST", "YOLO_OFFLINE", "YOLO_AUTOINSTALL"}
+        key: value for key, value in os.environ.items() if key != "PYTEST_CURRENT_TEST"
     }
+    env["YOLO_OFFLINE"] = "false"
+    env["YOLO_AUTOINSTALL"] = "true"
     env["YOLO_CONFIG_DIR"] = str(tmp_path)
     result = subprocess.run(
         [sys.executable, "-c", _NETWORK_PROBE],

@@ -1,6 +1,5 @@
 import dataclasses
 import hashlib
-import importlib.util
 import os
 import pathlib
 
@@ -375,18 +374,28 @@ class YoloDetection:
     score: float
 
 
-def _corners_to_yolo_detection(
+def obb_corners_to_xyxy(
     corners: np.ndarray,
-    score: float,
     image_shape: tuple[int, int] | None = None,
-) -> YoloDetection:
-    """Convert the 4 corner points of a rotated box and its score to a detection.
+) -> tuple[int, int, int, int]:
+    """Convert the 4 corner points of a rotated box to an upright box.
 
-    The envelope is rounded to the nearest whole pixel, like the boxes of every
+    The result is ``(x1, y1, x2, y2)``, the smallest axis-aligned box that
+    holds every corner, in whole pixels. ``corners`` is any array of 4 (x, y)
+    points, such as one row of Ultralytics' ``result.obb.xyxyxyxy``.
+
+    The box is rounded to the nearest whole pixel, like the boxes of every
     other detector. When ``image_shape`` (height, width) is given, it is then
     clamped to the image. An OBB model can place corners outside the image for
     an object at the edge, and a negative coordinate used as a tensor index
-    counts from the end, which gives an empty crop.
+    counts from the end, which gives an empty crop. A box that lies outside
+    the image has no area after clamping (``x2 <= x1`` or ``y2 <= y1``).
+
+    Example::
+
+        corners = np.array([[10.2, 5.1], [20.4, 5.1], [20.4, 9.6], [10.2, 9.6]])
+        obb_corners_to_xyxy(corners)  # (10, 5, 20, 10)
+        obb_corners_to_xyxy(corners, image_shape=(8, 15))  # (10, 5, 15, 8)
     """
     pts = np.asarray(corners, dtype=np.float32).reshape(-1, 2)
     # Antenna reuses a stored detection only when the box is exactly equal, so
@@ -400,75 +409,53 @@ def _corners_to_yolo_detection(
         x2 = max(0, min(x2, int(w)))
         y1 = max(0, min(y1, int(h)))
         y2 = max(0, min(y2, int(h)))
-    return YoloDetection(x1=x1, y1=y1, x2=x2, y2=y2, score=float(score))
+    return x1, y1, x2, y2
 
 
-def _tensor_to_bgr_numpy(t: torch.Tensor) -> np.ndarray:
+def rgb_tensor_to_bgr_array(image: torch.Tensor) -> np.ndarray:
     """Convert a (C, H, W) RGB float tensor in [0, 1] to an (H, W, C) BGR uint8
-    array. Ultralytics takes numpy input as BGR (the cv2.imread order its models
-    are trained on) and does not reorder it, so RGB input would shift the colours.
+    array.
+
+    Ultralytics and OpenCV take numpy images as BGR (the ``cv2.imread`` order
+    their models are trained on) and do not reorder them, so RGB input would
+    shift the colours.
     """
-    return (t.permute(1, 2, 0).cpu().numpy() * 255).astype(np.uint8)[..., ::-1]
+    return (image.permute(1, 2, 0).cpu().numpy() * 255).astype(np.uint8)[..., ::-1]
 
 
-# The command that installs the optional dependencies of the YOLO detectors.
-ANYBUG_EXTRA_INSTALL_HINT = 'pip install "trapdata[anybug]"'
+def load_ultralytics_yolo(weights_path: str | pathlib.Path, expected_sha256: str):
+    """Load an Ultralytics YOLO checkpoint with its SHA-256 checked and the
+    online features of Ultralytics turned off. Return the ``YOLO`` model.
 
-
-def ultralytics_installed() -> bool:
-    """Return whether Ultralytics, an optional dependency, can be imported.
-
-    Ultralytics is installed with the ``anybug`` extra. The check looks the
-    package up without importing it, because importing it starts its online
-    checks before _import_ultralytics_offline can turn them off.
-    """
-    return importlib.util.find_spec("ultralytics") is not None
-
-
-def _import_ultralytics_offline():
-    """Import Ultralytics with its online features turned off and return YOLO.
+    Ultralytics unpickles checkpoints, and unpickling can run code, so only a
+    file that matches ``expected_sha256`` is loaded.
 
     On import Ultralytics checks whether the host is online with a DNS lookup,
     and on predict it sends usage events when its ``sync`` setting is on. It can
     also install missing packages on its own. ``YOLO_OFFLINE`` skips the online
     check, which also disables events and downloads, and ``YOLO_AUTOINSTALL``
     stops package installs. Both are read once, on the first import, so they
-    are set before it; an operator can still override them in the environment.
-    ``sync`` is turned off as well, in case Ultralytics was imported earlier.
+    are set before it. They are forced, not defaults: no environment setting
+    turns the online features back on. ``sync`` is turned off as well, in case
+    Ultralytics was imported earlier.
     """
-    # The service processes partner data and must not contact third parties.
-    os.environ.setdefault("YOLO_OFFLINE", "true")
-    os.environ.setdefault("YOLO_AUTOINSTALL", "false")
-    # Imported here, not at the top of the module, so the services start
-    # without Ultralytics when they offer no YOLO pipeline.
-    try:
-        from ultralytics import YOLO
-    except ImportError as error:
-        raise ImportError(
-            "The YOLO detectors need Ultralytics, which is not installed. "
-            f"Install it with: {ANYBUG_EXTRA_INSTALL_HINT}"
-        ) from error
-    from ultralytics.utils import SETTINGS
-
-    if SETTINGS.get("sync"):
-        SETTINGS.update({"sync": False})
-    return YOLO
-
-
-def _load_ultralytics_yolo(weights_path, expected_sha256: str):
-    """Load an ultralytics YOLO checkpoint after checking its SHA-256.
-
-    Ultralytics unpickles checkpoints, and unpickling can run code, so only a
-    file that matches the published weights is loaded.
-    """
-    YOLO = _import_ultralytics_offline()
-
     digest = hashlib.sha256(pathlib.Path(weights_path).read_bytes()).hexdigest()
     if digest != expected_sha256:
         raise ValueError(
             f"SHA-256 of {weights_path} is {digest}, expected {expected_sha256}. "
             "Delete the file so it is downloaded again."
         )
+
+    # The service processes partner data and must not contact third parties.
+    os.environ["YOLO_OFFLINE"] = "true"
+    os.environ["YOLO_AUTOINSTALL"] = "false"
+    # Imported here, not at the top of the module, so the switches above are
+    # set first and a service that offers no YOLO pipeline skips the import.
+    from ultralytics import YOLO
+    from ultralytics.utils import SETTINGS
+
+    if SETTINGS.get("sync"):
+        SETTINGS.update({"sync": False})
     return YOLO(str(weights_path))
 
 
@@ -506,7 +493,7 @@ class YoloOBBObjectDetector(ObjectDetector):
     def get_model(self):
         logger.debug(f"Loading YOLO weights: {self.weights}")
         # Ultralytics places the model on a device per call (see predict_batch).
-        return _load_ultralytics_yolo(self.weights, self.weights_sha256)
+        return load_ultralytics_yolo(self.weights, self.weights_sha256)
 
     def get_dataloader(self):
         """Collate batches as lists, because PIL images cannot be stacked."""
@@ -541,7 +528,7 @@ class YoloOBBObjectDetector(ObjectDetector):
         if isinstance(batch, torch.Tensor) or (
             isinstance(batch, list) and batch and isinstance(batch[0], torch.Tensor)
         ):
-            imgs = [_tensor_to_bgr_numpy(t) for t in batch]
+            imgs = [rgb_tensor_to_bgr_array(image) for image in batch]
         else:
             imgs = batch
 
@@ -584,17 +571,16 @@ class YoloOBBObjectDetector(ObjectDetector):
         image_shape = result.orig_shape  # (height, width)
         detections = []
         for corners, score in zip(corners_batch, scores):
-            det = _corners_to_yolo_detection(
-                corners, float(score), image_shape=image_shape
-            )
-            if det.x2 <= det.x1 or det.y2 <= det.y1:
+            x1, y1, x2, y2 = obb_corners_to_xyxy(corners, image_shape=image_shape)
+            if x2 <= x1 or y2 <= y1:
                 logger.warning(
                     f"Skipping {self.name} detection with no area after clamping "
-                    f"to image {image_shape}: x1={det.x1:.1f} y1={det.y1:.1f} "
-                    f"x2={det.x2:.1f} y2={det.y2:.1f}"
+                    f"to image {image_shape}: x1={x1} y1={y1} x2={x2} y2={y2}"
                 )
                 continue
-            detections.append(det)
+            detections.append(
+                YoloDetection(x1=x1, y1=y1, x2=x2, y2=y2, score=float(score))
+            )
         return detections
 
     def save_results(self, item_ids, batch_output, *args, **kwargs):
