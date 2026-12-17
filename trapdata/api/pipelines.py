@@ -4,12 +4,9 @@ worker both run pipelines through the code here.
 """
 
 
-import functools
-
 import torch
 
 from ..common.logs import logger
-from ..ml.models.base import InferenceBaseClass
 from ..ml.pipeline_definition import PipelineDefinition, PipelineStage
 from ..ml.utils import resolve_model_url
 from . import settings
@@ -278,13 +275,8 @@ def make_pipeline_config_response(
     Describe a pipeline for /info: one algorithm per pipeline stage, in order.
 
     The advertised name and description come from the pipeline when it sets them
-    and from the terminal algorithm otherwise. The filters' pass labels are
-    checked before any weights load, so /info and worker registration refuse a
-    pipeline with a misspelled pass label.
+    and from the terminal algorithm otherwise.
     """
-    require_filter_pass_labels(
-        pipeline_definition=pipeline_definition, pipeline_slug=slug
-    )
     algorithm_configs = [
         make_algorithm_config_response(
             algorithm=load_pipeline_stage_algorithm(pipeline_stage=pipeline_stage)
@@ -337,46 +329,6 @@ def initialize_service_info(
 # ---------------------------------------------------------------------------
 
 
-@functools.cache
-def algorithm_labels(algorithm_class: type[InferenceBaseClass]) -> frozenset[str]:
-    """Return the labels an algorithm can predict, without loading its weights.
-
-    They come from the class's ``category_map`` when it sets one, and otherwise
-    from its label file, read the way its constructor reads it. Reading the
-    label file downloads it into the model cache if it is not there yet, as the
-    constructor would.
-    """
-    if algorithm_class.category_map:
-        return frozenset(algorithm_class.category_map.values())
-    algorithm = algorithm_class.__new__(algorithm_class)
-    return frozenset(algorithm.get_labels(algorithm_class.labels_path).values())
-
-
-def require_filter_pass_labels(
-    *, pipeline_definition: PipelineDefinition, pipeline_slug: str
-) -> None:
-    """Raise ValueError unless every pass label of every filter in a pipeline is
-    a label that filter's algorithm can predict. A misspelled pass label would
-    otherwise turn every detection away without an error.
-
-    It reads label files only, so it runs before any weights load: when a
-    pipeline is described for /info or worker registration, and when a runner
-    is built for a /process request or a worker job.
-    """
-    for pipeline_stage in pipeline_definition.stages:
-        if not pipeline_stage.pass_labels:
-            continue
-        labels = algorithm_labels(pipeline_stage.algorithm)
-        missing = [label for label in pipeline_stage.pass_labels if label not in labels]
-        if missing:
-            examples = ", ".join(repr(label) for label in sorted(labels)[:5])
-            raise ValueError(
-                f"Pipeline {pipeline_slug}: the {pipeline_stage.algorithm.get_key()} "
-                f"filter passes {', '.join(map(repr, missing))}, which is not among "
-                f"its algorithm's labels (for example: {examples})"
-            )
-
-
 class PipelineStageRunner:
     """Runs the pipeline stages of one pipeline, detector first.
 
@@ -402,12 +354,6 @@ class PipelineStageRunner:
         pipeline_slug: str,
         config: PipelineConfigRequest | None = None,
     ) -> None:
-        # Checked here, before a subclass loads any algorithm, so a misspelled
-        # pass label stops a /process request or a worker job before any model
-        # runs on its images, rather than failing on every batch.
-        require_filter_pass_labels(
-            pipeline_definition=pipeline_definition, pipeline_slug=pipeline_slug
-        )
         self.pipeline_definition = pipeline_definition
         self.pipeline_slug = pipeline_slug
         self.config = config or PipelineConfigRequest()

@@ -131,13 +131,8 @@ class StubDetector(APIObjectDetector, ObjectDetector):
 
 
 def stub_filter(key: str, labels: dict[str, str], **attrs) -> type[StubClassifier]:
-    # The runner requires a filter's pass labels to be among its algorithm's
-    # labels, so the category map holds every label the stub gives plus "pass".
-    category_map = dict(enumerate(sorted({"pass", *labels.values()})))
     return type(
-        f"Filter_{key}",
-        (StubClassifier,),
-        {"key": key, "labels": labels, "category_map": category_map, **attrs},
+        f"Filter_{key}", (StubClassifier,), {"key": key, "labels": labels, **attrs}
     )
 
 

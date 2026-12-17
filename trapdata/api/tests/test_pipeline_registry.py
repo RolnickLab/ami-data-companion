@@ -10,8 +10,7 @@ The tests pin these rules:
   each detection by its own label;
 * a filter returns the detections it rejects with its own label marked
   non-terminal, and leaves out the detections it did not classify;
-* a filter's pass labels are checked against its algorithm's labels before
-  any algorithm loads, on both runners and when /info describes the pipeline;
+* every registered filter passes only labels its algorithm can predict;
 * on the /process path, the request's options reach the terminal algorithm only;
 * the /process path and the worker run pipeline stages with the same result.
 """
@@ -23,7 +22,6 @@ from trapdata.antenna import worker
 from trapdata.api import pipelines
 from trapdata.api.models.classification import (
     InsectOrderClassifier,
-    MothClassifierBinary,
     MothClassifierGlobal,
     MothClassifierQuebecVermont,
     MothClassifierUKDenmark,
@@ -35,7 +33,6 @@ from trapdata.api.models.localization import (
 from trapdata.api.pipelines import PIPELINE_CHOICES, ProcessEndpointPipelineStageRunner
 from trapdata.api.schemas import PipelineConfigRequest, SourceImage
 from trapdata.api.tests.stub_algorithms import (
-    StubDetector,
     labels_by_algorithm_key,
     stub_filter,
     stub_pipeline_definition,
@@ -247,65 +244,24 @@ def test_filter_leaves_out_detections_it_did_not_classify():
     assert [d.source_image_id for d in returned] == ["d0"]
 
 
-class _DetectorThatMustNotLoad(StubDetector):
-    def __init__(self, *args, **kwargs):
-        pytest.fail("the detector was loaded before the pass labels were checked")
-
-
-@pytest.mark.parametrize(
-    "load_pipeline",
-    [
-        lambda pipeline_definition: ProcessEndpointPipelineStageRunner(
-            pipeline_definition=pipeline_definition,
-            pipeline_slug="stub",
-            source_images=_source_images(["d0"]),
-        ),
-        lambda pipeline_definition: worker.AntennaWorkerPipelineStageRunner(
-            pipeline_definition=pipeline_definition, pipeline_slug="stub"
-        ),
-        lambda pipeline_definition: pipelines.make_pipeline_config_response(
-            pipeline_definition=pipeline_definition, slug="stub"
-        ),
-    ],
-    ids=["process_runner", "worker_runner", "info"],
-)
-def test_misspelled_pass_label_fails_before_any_algorithm_loads(load_pipeline):
-    """A misspelled pass label would otherwise turn every detection away
-    quietly. Building either runner, or describing the pipeline for /info and
-    registration, raises before the detector is even constructed."""
-    pipeline_definition = PipelineDefinition(
-        stages=(
-            PipelineStage(algorithm=_DetectorThatMustNotLoad),
-            PipelineStage(
-                algorithm=stub_filter("filter", {"d0": "Lepidoptera"}),
-                pass_labels=("Lepidopetra",),
-            ),
-            PipelineStage(algorithm=stub_terminal({"d0": "Species A"}), terminal=True),
-        )
-    )
-
-    with pytest.raises(
-        ValueError,
-        match="Pipeline stub: the filter filter.*'Lepidopetra'.*'Lepidoptera'",
-    ):
-        load_pipeline(pipeline_definition)
-
-
-def test_registry_filters_pass_labels_their_algorithms_can_predict():
-    """Reads each filter algorithm's label file, without loading its weights.
-    Covers every registered pipeline."""
-    registered_pipelines = pipelines.PIPELINE_CHOICES
-    filter_algorithms = {
-        pipeline_stage.algorithm
-        for pipeline_definition in registered_pipelines.values()
+def test_registered_filters_pass_only_labels_their_algorithm_can_predict():
+    """A misspelled pass label would turn every detection away without an
+    error. Reads each filter algorithm's label file, not its weights."""
+    filter_stages = [
+        (pipeline_slug, pipeline_stage)
+        for pipeline_slug, pipeline_definition in PIPELINE_CHOICES.items()
         for pipeline_stage in pipeline_definition.stages
         if pipeline_stage.pass_labels is not None
-    }
-    assert filter_algorithms == {MothClassifierBinary, InsectOrderClassifier}
-    for pipeline_slug, pipeline_definition in registered_pipelines.items():
-        pipelines.require_filter_pass_labels(
-            pipeline_definition=pipeline_definition, pipeline_slug=pipeline_slug
+    ]
+    assert filter_stages
+    for pipeline_slug, pipeline_stage in filter_stages:
+        algorithm_class = pipeline_stage.algorithm
+        # get_labels reads only class attributes, so no weights are loaded.
+        labels = algorithm_class.__new__(algorithm_class).get_labels(
+            algorithm_class.labels_path
         )
+        unknown = set(pipeline_stage.pass_labels) - set(labels.values())
+        assert not unknown, f"{pipeline_slug}: unknown pass labels {unknown}"
 
 
 def test_request_config_reaches_only_the_terminal_algorithm():
