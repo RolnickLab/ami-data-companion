@@ -13,9 +13,8 @@ The shape of a processing pipeline, named by ML-layer model classes.
   are returned with that label, marked non-terminal.
 - The terminal pipeline stage comes last, and its label is marked terminal.
 
-A pipeline always declares its detector, even though a run may not need to
-execute it. Code that runs a pipeline, such as the API service, decides which
-model classes it accepts.
+A pipeline always declares its detector. Code that runs a pipeline, such as
+the API service, decides which model classes it accepts.
 """
 
 import dataclasses

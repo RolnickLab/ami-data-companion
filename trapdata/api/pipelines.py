@@ -1,6 +1,6 @@
 """
 Which pipelines this service offers and how one runs. The API server and the Antenna
-worker both run pipelines through the functions here.
+worker both run pipelines through the code here.
 """
 
 
@@ -273,14 +273,16 @@ class PipelineStageRunner:
     The /process path and the Antenna worker get their images differently, so
     each has a subclass that implements ``run_pipeline_stage``.
 
-    Batch data, such as images and detections, travels as method arguments and
-    return values. ``image_tensors`` maps each source image id to its decoded
-    image, for a path that already holds the images in memory; a path that
-    reads images by URL leaves it as ``None``.
+    Detections travel as method arguments and return values. ``image_tensors``
+    maps each source image id to its decoded image, for a path that already
+    holds the images in memory; a path that reads images by URL leaves it as
+    ``None``. The /process runner lives for one request and holds that
+    request's source images. The worker's runner lives for a whole job and
+    holds no batch data.
     """
 
     # Subclasses list their own attributes in __slots__ too, so a runner cannot
-    # keep batch data on itself by accident.
+    # gain an attribute, and with it a reference to batch data, by accident.
     __slots__ = ("pipeline_definition", "pipeline_slug", "config")
 
     def __init__(
@@ -304,9 +306,10 @@ class PipelineStageRunner:
         """Run the algorithm of one pipeline stage.
 
         A detector creates detections from the images and ignores
-        ``detections``. Any other algorithm processes the detections it is
-        given, attaches its label to each one in place, and returns the ones it
-        processed.
+        ``detections``. Any other algorithm attaches its label, in place, to
+        each detection it is given and returns the detections. A detection
+        whose crop could not be read gets no label: the /process path returns
+        it unlabelled, and the worker leaves it out.
         """
         raise NotImplementedError
 

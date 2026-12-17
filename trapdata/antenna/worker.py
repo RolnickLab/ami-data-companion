@@ -250,9 +250,9 @@ def _process_batch(
 
     The batch's images and detections are held only in local variables here, in
     the runner's ``run_batch`` and in each algorithm's ``detect`` or
-    ``classify`` call, which clears its per-call state when it ends. They are
-    freed when this function returns, so memory does not grow from batch to
-    batch.
+    ``classify`` call, which clears its per-call state when it ends. Nothing
+    that lives for the whole job keeps a reference to them after this function
+    returns.
 
     Args:
         batch: Dictionary with images, image_ids, reply_subjects, image_urls, failed_items

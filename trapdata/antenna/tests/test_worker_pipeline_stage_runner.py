@@ -4,7 +4,7 @@
 The algorithms are stubs, so no test loads model weights. The tests pin these
 rules: the runner and its algorithms live for a whole job but keep no batch
 data, a batch with repeated image ids is rejected, and ``_process_batch``
-posts each detection with the labels its pipeline stages gave it.
+returns each detection with the labels its pipeline stages gave it.
 """
 
 import gc
@@ -108,7 +108,7 @@ def test_worker_runner_rejects_repeated_image_ids():
 
 
 def test_worker_batch_splits_binary_labels_with_stub_models():
-    """With stub models, ``_process_batch`` posts a non-moth detection with only
+    """With stub models, ``_process_batch`` returns a non-moth detection with only
     its non-terminal binary label, and a moth detection with the non-terminal
     binary label plus the terminal species label."""
     pipeline_definition = stub_pipeline_definition(
