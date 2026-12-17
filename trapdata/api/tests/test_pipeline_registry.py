@@ -185,7 +185,7 @@ def test_each_detection_keeps_its_own_labels():
 
 def test_filter_leaves_out_detections_it_did_not_classify():
     """A detection the filter did not label (its crop's image could not be
-    opened) is neither passed on nor returned."""
+    opened) is neither passed on nor returned, as for the binary moth filter."""
     filter_algorithm = stub_filter(
         "filter", {"d0": "pass", "d1": "pass"}, unread_ids=frozenset({"d1"})
     )

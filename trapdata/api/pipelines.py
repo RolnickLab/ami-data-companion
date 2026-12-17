@@ -41,21 +41,28 @@ from .schemas import (
 
 MOTH_DETECTOR = PipelineStage(algorithm=APIMothDetector)
 
-# The order filter used by every species pipeline: only detections the Insect
-# Order Classifier labels Lepidoptera (moths and butterflies) go on; the rest
-# are returned with their order label.
+# The binary moth/non-moth filter used by every species pipeline: only "moth"
+# detections go on; the rest are returned with the non-moth label.
+MOTH_FILTER = PipelineStage(
+    algorithm=MothClassifierBinary,
+    pass_labels=(MothClassifierBinary.positive_binary_label,),
+)
+
+
+# The order filter: only detections the Insect Order Classifier labels
+# Lepidoptera (moths and butterflies) go on; the rest are returned with their
+# order label.
 LEPIDOPTERA_ORDER_FILTER = PipelineStage(
     algorithm=InsectOrderClassifier, pass_labels=("Lepidoptera",)
 )
 
 
 def _species_pipeline(classifier_class: type[APIMothClassifier]) -> PipelineDefinition:
-    """A pipeline that detects insects, keeps the detections classified as
-    Lepidoptera, then classifies those to species."""
+    """A pipeline that detects, keeps the moths, then classifies them."""
     return PipelineDefinition(
         stages=(
             MOTH_DETECTOR,
-            LEPIDOPTERA_ORDER_FILTER,
+            MOTH_FILTER,
             PipelineStage(algorithm=classifier_class, terminal=True),
         )
     )
@@ -83,6 +90,20 @@ PIPELINE_CHOICES: dict[str, PipelineDefinition] = {
             MOTH_DETECTOR,
             PipelineStage(algorithm=InsectOrderClassifier, terminal=True),
         )
+    ),
+    "insect_orders_2025_global_moths_2024": PipelineDefinition(
+        stages=(
+            MOTH_DETECTOR,
+            LEPIDOPTERA_ORDER_FILTER,
+            PipelineStage(algorithm=MothClassifierGlobal, terminal=True),
+        ),
+        name=f"{MothClassifierGlobal.name} with Insect Order Filter",
+        description=(
+            "Classifies each detection to one of 16 insect orders. Moths and "
+            "butterflies (Lepidoptera) are identified to species with the "
+            f"{MothClassifierGlobal.name}; other insects are returned with "
+            "their order."
+        ),
     ),
 }
 
