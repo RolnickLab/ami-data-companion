@@ -22,10 +22,29 @@ def get_default_model(choices: EnumMeta) -> str:
     return choice_list[0].value  # type: ignore
 
 
-object_detectors = {Model.name: Model for Model in ObjectDetector.__subclasses__()}
+def desktop_object_detectors() -> list[type[ObjectDetector]]:
+    """Return the detectors the desktop app and CLI offer, in definition order.
+
+    Every descendant of ObjectDetector is considered, not only its direct
+    subclasses, so a detector built on a shared base class follows the same
+    rule. Detectors marked api_only, which include every API wrapper, run only
+    behind the API and the Antenna worker and are left out.
+    """
+    detectors = []
+    pending = list(ObjectDetector.__subclasses__())
+    while pending:
+        Model = pending.pop(0)
+        pending[:0] = Model.__subclasses__()
+        if not Model.api_only:
+            detectors.append(Model)
+    return detectors
+
+
+_desktop_object_detectors = desktop_object_detectors()
+object_detectors = {Model.name: Model for Model in _desktop_object_detectors}
 ObjectDetectorChoice = ModelChoiceEnum(
     "ObjectDetectorChoice",
-    {Model.get_key(): Model.name for Model in ObjectDetector.__subclasses__()},
+    {Model.get_key(): Model.name for Model in _desktop_object_detectors},
 )
 DEFAULT_OBJECT_DETECTOR = get_default_model(ObjectDetectorChoice)
 
