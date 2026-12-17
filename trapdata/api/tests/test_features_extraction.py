@@ -321,6 +321,10 @@ class TestFeatureExtractionMechanics(TestCase):
                 "panama_moths_2024",
                 "quebec_vermont_moths_2023",
                 "uk_denmark_moths_2023",
+                "insect_orders_2025_global_moths_2024",
+                "anybug_mixed_v2_global_moths_2024",
+                "anybug_mixed_v2_quebec_vermont_moths_2023",
+                "anybug_mixed_v2_uk_denmark_moths_2023",
             },
         )
         self.assertFalse(
