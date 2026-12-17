@@ -207,7 +207,7 @@ class InferenceBaseClass:
     def get_class_prior(self, training_csv_path):
         if training_csv_path:
             local_path = get_or_download_file(
-                training_csv_path,
+                resolve_model_url(training_csv_path),
                 self.user_data_path or torch.hub.get_dir(),
                 prefix="models",
             )

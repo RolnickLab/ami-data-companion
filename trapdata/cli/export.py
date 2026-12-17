@@ -437,7 +437,7 @@ def occurrences_for_antenna(
 
     Args:
         pipeline_choice: The pipeline reference in Antenna, must be one of the valid
-                       choices from CLASSIFIER_CHOICES.
+                       choices from PIPELINE_CHOICES.
         images_per_batch: Number of source images per exported file (default: 100)
     """
     # Validate pipeline choice

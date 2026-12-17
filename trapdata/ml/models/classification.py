@@ -639,17 +639,13 @@ class PanamaPlusWithOODClassifier2025v2(SpeciesClassifier, Resnet50TimmClassifie
         "https://wandb.ai/moth-ai/panama_classifier/runs/tynjykch/overview"
     )
 
-    weights_path = (
-        "https://object-arbutus.cloud.computecanada.ca/ami-models/moths/classification/"
-        "panama_new_resnet50_20250526.pth"
-    )
+    weights_path = "moths/classification/panama_new_resnet50_20250526.pth"
 
     labels_path = (
-        "https://object-arbutus.cloud.computecanada.ca/ami-models/moths/classification/"
-        "panama_new_category_map-with_names_20250526.json"
+        "moths/classification/panama_new_category_map-with_names_20250526.json"
     )
 
-    training_csv_path = "https://object-arbutus.cloud.computecanada.ca/ami-models/moths/classification/panama_new_train.csv"
+    training_csv_path = "moths/classification/panama_new_train.csv"
 
 
 class PanamaPlusWithOODClassifier2025(SpeciesClassifier, Resnet50TimmClassifier):
@@ -663,14 +659,8 @@ class PanamaPlusWithOODClassifier2025(SpeciesClassifier, Resnet50TimmClassifier)
         "https://wandb.ai/moth-ai/panama_classifier/runs/81f5ssv9/overview"
     )
 
-    weights_path = (
-        "https://object-arbutus.cloud.computecanada.ca/ami-models/moths/classification/"
-        "panama_plus_resnet50_20250313.pth"
-    )
+    weights_path = "moths/classification/panama_plus_resnet50_20250313.pth"
 
-    labels_path = (
-        "https://object-arbutus.cloud.computecanada.ca/ami-models/moths/classification/"
-        "panama_plus_category_map-with_names.json"
-    )
+    labels_path = "moths/classification/panama_plus_category_map-with_names.json"
 
-    training_csv_path = "https://object-arbutus.cloud.computecanada.ca/ami-models/moths/classification/panama_plus_train.csv"
+    training_csv_path = "moths/classification/panama_plus_train.csv"
