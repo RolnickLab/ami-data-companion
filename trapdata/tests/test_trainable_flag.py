@@ -15,6 +15,7 @@ class _FakeModel:
     task_type = "classification"
     description = "For testing the trainable flag."
     weights_path = None
+    model_card_url = None
     category_map = {}
 
     def get_key(self):
