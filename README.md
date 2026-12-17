@@ -275,12 +275,6 @@ To add a detector:
 2. Add an API class in `trapdata/api/models/localization.py` that lists `APIObjectDetector` first and the new class second, and implements `save_results` for its output. The inherited `detect()` and `run()` then work on both the worker and the `/process` paths.
 3. Add a `PipelineStage` constant for it next to `MOTH_DETECTOR` in `trapdata/api/pipelines.py`, and use that constant in new `PIPELINE_CHOICES` entries.
 
-The AnyBug detector is an oriented-box (OBB) YOLO model that runs on Ultralytics. `YoloOBBObjectDetector` in `trapdata/ml/models/localization.py` holds the shared logic, so a new YOLO OBB detector is a subclass that sets its weights, their SHA-256 and its thresholds. The helpers it uses are public and can be used on their own:
-
-- `obb_corners_to_xyxy(corners, image_shape=None)` converts the 4 corners of a rotated box to an upright `(x1, y1, x2, y2)` box in whole pixels, clamped to the image when its shape is given.
-- `rgb_tensor_to_bgr_array(image)` converts an RGB tensor in [0, 1] to the BGR `uint8` array that Ultralytics and OpenCV expect.
-- `load_ultralytics_yolo(weights_path, expected_sha256)` loads a checkpoint only if its checksum matches, with the online features of Ultralytics turned off.
-
 ## Running the Antenna Worker
 
 The worker polls the Antenna platform API for queued image processing jobs, downloads images, runs detection and classification, and posts results back to Antenna.
@@ -309,17 +303,15 @@ ami worker register --project 1 --project 2
 ami worker register
 ```
 
-**Add the AnyBug pipelines to a worker that is already deployed:**
+**Add a new pipeline to a worker that is already deployed:**
 
 A worker offers the pipelines listed in its `AMI_PIPELINES` setting, so a new pipeline is not offered until it is added there and registered.
 
-1. Update the code and run `uv sync`. This installs Ultralytics, which the AnyBug detector runs on.
-2. Add the pipeline slug to `AMI_PIPELINES` in `.env`, for example `anybug_mixed_v2_insect_orders_2025`. If `AMI_PIPELINES` is not set, the worker already offers every pipeline. The slugs are the keys of `PIPELINE_CHOICES` in `trapdata/api/pipelines.py`.
+1. Update the code and run `uv sync`, which installs any new dependencies.
+2. Add the pipeline slug to `AMI_PIPELINES` in `.env`. The slugs are the keys of `PIPELINE_CHOICES` in `trapdata/api/pipelines.py`. If `AMI_PIPELINES` is not set, the worker already offers every pipeline.
 3. Run `ami worker register`, with `--project` for each project that should see the pipeline. Antenna then lists it for this processing service.
-4. Restart the worker, and the API service if the deployment runs one.
+4. Restart the worker, and the API service if the deployment runs one. The models of the new pipeline are downloaded on first use.
 5. Check the worker log: the line "Checking for jobs for pipelines" must name the new slug.
-
-On first use the worker downloads the detector weights (about 20 MB) from the model store and checks their SHA-256. It needs no other network access: Ultralytics is forced offline and sends no usage reports. Use the AnyBug pipelines on captures that have no detections yet, because Antenna does not merge boxes from two detectors.
 
 **Run the worker:**
 
