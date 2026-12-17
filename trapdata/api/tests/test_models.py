@@ -9,8 +9,11 @@ from unittest import TestCase
 
 import PIL.Image
 import pytest
+import torch
 
+from trapdata.api.models import classification as api_classification_models
 from trapdata.api.models.classification import (
+    APIMothClassifier,
     MothClassifierBinary,
     MothClassifierQuebecVermont,
 )
@@ -309,3 +312,69 @@ class TestSourceImageSchema(TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class _ChunkRecordingClassifier(APIMothClassifier):
+    """A classifier that loads no weights. Each crop is one pixel whose value
+    names its column, and that value is the crop's label."""
+
+    def __init__(self):
+        self.batch_sizes: list[int] = []
+        self.labels_by_detection_idx: dict[int, int] = {}
+
+    def get_key(self) -> str:
+        return "chunk_recording_classifier"
+
+    def reset(self, detections):
+        self.detections = list(detections)
+
+    def get_transforms(self):
+        return lambda crop: crop.reshape(-1)[:1]
+
+    def predict_batch(self, batch):
+        self.batch_sizes.append(len(batch))
+        return batch[:, 0]
+
+    def post_process_batch(self, output):
+        return [int(value) for value in output]
+
+    def update_detection_classification(
+        self, seconds_per_item, image_id, detection_idx, predictions
+    ):
+        self.labels_by_detection_idx[detection_idx] = predictions
+
+
+def test_classifiers_give_the_same_labels_when_crops_are_chunked(monkeypatch):
+    """A detector can return thousands of boxes per image, so classify() works
+    in chunks of crops. The model must never see more than one chunk, and every
+    detection must get the label it gets when all crops go at once, including
+    when a box that cannot be cropped sits between the others."""
+    n_boxes = 11
+    image = torch.arange(n_boxes, dtype=torch.float32).repeat(3, 1, 1)  # (3, 1, 11)
+    detections = [
+        DetectionResponse(
+            source_image_id="img",
+            # Box 5 has no width, so it cannot be cropped.
+            bbox=BoundingBox(x1=x, y1=0, x2=x if x == 5 else x + 1, y2=1),
+            algorithm=AlgorithmReference(name="detector", key="detector"),
+            timestamp=datetime.datetime.now(),
+        )
+        for x in range(n_boxes)
+    ]
+
+    def classify_with_chunk_size(chunk_size: int) -> _ChunkRecordingClassifier:
+        monkeypatch.setattr(api_classification_models, "CROP_CHUNK_SIZE", chunk_size)
+        classifier = _ChunkRecordingClassifier()
+        classifier.classify(detections=detections, image_tensors={"img": image})
+        return classifier
+
+    whole = classify_with_chunk_size(chunk_size=1000)
+    chunked = classify_with_chunk_size(chunk_size=4)
+
+    assert whole.batch_sizes == [n_boxes - 1]
+    assert max(chunked.batch_sizes) <= 4
+    assert sum(chunked.batch_sizes) == n_boxes - 1
+    assert chunked.labels_by_detection_idx == whole.labels_by_detection_idx
+    assert list(chunked.labels_by_detection_idx.items()) == [
+        (x, x) for x in range(n_boxes) if x != 5
+    ]
