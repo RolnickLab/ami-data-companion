@@ -595,8 +595,13 @@ class YoloOBBObjectDetector(ObjectDetector):
 
 
 class AnyBugObjectDetector_YOLO26s_Mixed_v2(YoloOBBObjectDetector):
-    """Single-class "creature" detector for any insect, from Digital Naturalism
+    """Single-class "creature" detector for arthropods, from Digital Naturalism
     Laboratories' Mothbot project (Anybug-Mixed-v2-0).
+
+    The target is arthropods in general: small, numerous animals such as
+    insects and spiders, and later others such as lice and some marine
+    arthropods. Pipeline names and descriptions say "insect" as the everyday
+    word for them.
 
     A YOLO26s-OBB trained at 1600 px on a mix of moth-sheet, sticky-card and
     natural or DSLR photos, so it is not limited to light-trap captures.
@@ -608,9 +613,10 @@ class AnyBugObjectDetector_YOLO26s_Mixed_v2(YoloOBBObjectDetector):
 
     The weights are a copy of trained_models/Anybug-Mixed-v2-0.pt from
     Digital-Naturalism-Laboratories/Mothbot_Process at commit 889da44
-    (same SHA-256 as weights_sha256). They are licensed under AGPL-3.0, as the
-    checkpoint's own metadata states. The model card, with the training data
-    and test results, is the Zenodo record in model_card_url.
+    (same SHA-256 as weights_sha256). The authors publish the model under
+    CC BY 4.0 in the Zenodo record in model_card_url, which also has the
+    training data and test results. The checkpoint's metadata names AGPL-3.0,
+    which is the text Ultralytics writes into every checkpoint it saves.
     """
 
     name = "AnyBug Mixed v2.0 Detector"
@@ -629,7 +635,8 @@ class AnyBugObjectDetector_YOLO26s_Mixed_v2(YoloOBBObjectDetector):
     category_map = {0: "creature"}
     imgsz = 1600
     bbox_score_threshold = 0.25
-    # The checkpoint ships without a one-to-one head, so Ultralytics runs NMS.
-    # The Mothbot app's config for this model uses a much lower IoU (0.1); the
-    # Ultralytics default is kept until the two are compared on Antenna data.
+    # The checkpoint has its end-to-end head switched off, so Ultralytics runs
+    # NMS. 0.7 is the IoU the model was trained and validated with. The Mothbot
+    # app's config for this model uses 0.1 for both confidence and IoU; the
+    # values here stay until the two are compared on Antenna data.
     nms_iou_threshold = 0.7
