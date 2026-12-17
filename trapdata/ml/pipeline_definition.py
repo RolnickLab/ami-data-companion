@@ -82,6 +82,17 @@ class PipelineDefinition:
     ``name`` and ``description`` are what a user choosing a pipeline sees. When
     unset, the terminal algorithm's are used, so set them whenever two pipelines
     share a terminal algorithm.
+
+    Example, with API model classes: detect, keep the moths, classify them::
+
+        PipelineDefinition(
+            stages=(
+                PipelineStage(algorithm=APIMothDetector),
+                PipelineStage(algorithm=MothClassifierBinary, pass_labels=("moth",)),
+                PipelineStage(algorithm=MothClassifierGlobal, terminal=True),
+            ),
+            name="Global moths",
+        )
     """
 
     stages: tuple[PipelineStage, ...]

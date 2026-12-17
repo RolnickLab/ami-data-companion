@@ -78,6 +78,12 @@ class APIObjectDetector(APIInferenceBaseClass):
         call ends, also when it raises, so a detector loaded for a whole job does
         not keep a batch alive. Callers use the return value and do not read
         ``results`` afterwards.
+
+        Example::
+
+            image = torchvision.transforms.functional.to_tensor(pil_image)
+            detector = APIMothDetector(source_images=[])
+            detections = detector.detect(images=[image], image_ids=["night1"])
         """
         self.results = []
         try:

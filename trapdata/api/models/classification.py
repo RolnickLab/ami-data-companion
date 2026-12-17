@@ -197,6 +197,14 @@ class APIMothClassifier(
         the classifier is cleared when the call ends, also when it raises, so a
         classifier loaded for a whole job does not keep a batch alive. Callers
         use the return value and do not read ``results`` afterwards.
+
+        Example, with ``detections`` from a detector's ``detect`` call::
+
+            classifier = MothClassifierBinary(source_images=[], detections=[])
+            detections = classifier.classify(
+                detections=detections, image_tensors={"night1": image}
+            )
+            detections[0].classifications[-1].classification  # "moth"
         """
         self.reset(detections)
         try:

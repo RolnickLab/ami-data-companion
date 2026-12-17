@@ -414,7 +414,17 @@ def top_label_for_algorithm(
 
 class ProcessEndpointPipelineStageRunner(PipelineStageRunner):
     """Runs a pipeline for one /process request: it builds each algorithm for the
-    request and reads the request's source images by URL."""
+    request and reads the request's source images by URL.
+
+    Usage::
+
+        pipeline_stage_runner = ProcessEndpointPipelineStageRunner(
+            pipeline_definition=PIPELINE_CHOICES["moth_binary"],
+            pipeline_slug="moth_binary",
+            source_images=[SourceImage(id="night1", url="https://example.org/1.jpg")],
+        )
+        detections = pipeline_stage_runner.run_pipeline_stages()
+    """
 
     __slots__ = ("source_images",)
 
