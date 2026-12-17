@@ -1,7 +1,10 @@
 """
 The shape of a processing pipeline, named by ML-layer model classes.
 
-- An algorithm is one model: a detector or a classifier.
+- An algorithm is one model. There are four kinds: a detector finds objects in
+  an image, a classifier labels a detection, an embedder gives a detection a
+  feature vector, and a measurer gives it a measurement such as body size. A
+  pipeline accepts detectors and classifiers so far.
 - A pipeline stage is an algorithm's place in a pipeline plus what the pipeline
   does with its output. Position in ``stages`` decides which detections a
   pipeline stage sees.
