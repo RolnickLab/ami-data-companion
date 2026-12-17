@@ -396,7 +396,7 @@ class PipelineStageRunner:
                 )
                 if top_label is None:
                     num_unlabelled += 1
-                elif top_label in pipeline_stage.pass_labels:
+                elif pipeline_stage.passes_label(label=top_label):
                     passed_detections.append(detection)
                 else:
                     rejected_detections.append(detection)
