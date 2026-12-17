@@ -4,7 +4,7 @@ from typing import Annotated
 
 import typer
 
-from trapdata.api.api import select_pipelines
+from trapdata.api.pipelines import select_pipelines
 
 cli = typer.Typer(help="Antenna worker commands for remote processing")
 

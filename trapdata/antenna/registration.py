@@ -7,7 +7,7 @@ from trapdata.antenna.schemas import (
     AsyncPipelineRegistrationRequest,
     AsyncPipelineRegistrationResponse,
 )
-from trapdata.api.api import (
+from trapdata.api.pipelines import (
     initialize_service_info,
     parse_pipeline_setting,
     select_pipelines,
