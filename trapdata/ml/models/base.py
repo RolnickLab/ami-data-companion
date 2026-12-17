@@ -75,6 +75,9 @@ class InferenceBaseClass:
     image_base_path: FilePath
     name = "Unknown Inference Model"
     description = str()
+    # Web page of the published model card, such as a Zenodo record. Set it when
+    # one exists: the API then links to it instead of to the weights file.
+    model_card_url: Union[str, None] = None
     model_type = None
     device = None
     weights_path = None

@@ -34,6 +34,8 @@ Optionally test the installation with the following command
 ami test pipeline
 ```
 
+The AnyBug detector runs on [Ultralytics](https://docs.ultralytics.com/). This package installs it as `ultralytics-opencv-headless`, the build that Ultralytics publishes for servers, so `pip` and `uv` both install the headless build of OpenCV and no display libraries are needed. Do not also install the `ultralytics` package in the same environment: it adds `opencv-python`, which writes to the same `cv2` folder.
+
 ## Installation (for developers)
 
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/) then clone and sync:
@@ -267,6 +269,12 @@ PIPELINE_CHOICES = {
 
 `name` and `description` are what an operator sees when choosing a pipeline. Set them when the new pipeline uses the same terminal classifier as another pipeline, so the two can be told apart. `AMI_PIPELINES`, described above, selects which pipelines a deployment offers.
 
+To add a detector:
+
+1. Subclass `ObjectDetector` in `trapdata/ml/models/localization.py` with the model's weights, thresholds and post-processing. Set `api_only = True` if the desktop app cannot run it.
+2. Add an API class in `trapdata/api/models/localization.py` that lists `APIObjectDetector` first and the new class second, and implements `save_results` for its output. The inherited `detect()` and `run()` then work on both the worker and the `/process` paths.
+3. Add a `PipelineStage` constant for it next to `MOTH_DETECTOR` in `trapdata/api/pipelines.py`, and use that constant in new `PIPELINE_CHOICES` entries.
+
 ## Running the Antenna Worker
 
 The worker polls the Antenna platform API for queued image processing jobs, downloads images, runs detection and classification, and posts results back to Antenna.
@@ -294,6 +302,16 @@ ami worker register --project 1 --project 2
 # Or register for all accessible projects:
 ami worker register
 ```
+
+**Add a new pipeline to a worker that is already deployed:**
+
+A worker offers the pipelines listed in its `AMI_PIPELINES` setting, so a new pipeline is not offered until it is added there and registered.
+
+1. Update the code and run `uv sync`, which installs any new dependencies.
+2. Add the pipeline slug to `AMI_PIPELINES` in `.env`. The slugs are the keys of `PIPELINE_CHOICES` in `trapdata/api/pipelines.py`. If `AMI_PIPELINES` is not set, the worker already offers every pipeline.
+3. Run `ami worker register`, with `--project` for each project that should see the pipeline. Antenna then lists it for this processing service.
+4. Restart the worker, and the API service if the deployment runs one. The models of the new pipeline are downloaded on first use.
+5. Check the worker log: the line "Checking for jobs for pipelines" must name the new slug.
 
 **Run the worker:**
 

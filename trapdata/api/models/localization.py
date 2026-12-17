@@ -3,7 +3,11 @@ import typing
 
 import torch
 
-from trapdata.ml.models.localization import MothObjectDetector_FasterRCNN_2023
+from trapdata.ml.models.localization import (
+    AnyBugObjectDetector_YOLO26s_Mixed_v2,
+    MothObjectDetector_FasterRCNN_2023,
+    YoloDetection,
+)
 
 from ..datasets import LocalizationImageDataset
 from ..schemas import AlgorithmReference, BoundingBox, DetectionResponse, SourceImage
@@ -15,12 +19,12 @@ class APIObjectDetector(APIInferenceBaseClass):
     collect the detections as ``DetectionResponse`` objects in ``results``.
 
     A subclass lists this class first and an ML-layer detector second, and
-    implements ``save_results`` for that detector's output format. This class
-    does not subclass ObjectDetector itself, because the desktop app offers every
-    direct subclass of ObjectDetector as a detector choice.
+    implements ``save_results`` for that detector's output format.
     """
 
     task_type = "localization"
+    # API wrappers read images by URL, so the desktop app does not offer them.
+    api_only = True
 
     def __init__(self, source_images: typing.Iterable[SourceImage], *args, **kwargs):
         self.source_images = source_images
@@ -107,6 +111,19 @@ class APIMothDetector(APIObjectDetector, MothObjectDetector_FasterRCNN_2023):
                 bbox = BoundingBox(
                     x1=coords[0], y1=coords[1], x2=coords[2], y2=coords[3]
                 )
+                self.results.append(
+                    self.make_detection(image_id, bbox, seconds_per_item)
+                )
+
+
+class APIAnyBugDetector_YOLO26s_Mixed_v2(
+    APIObjectDetector, AnyBugObjectDetector_YOLO26s_Mixed_v2
+):
+    def save_results(self, item_ids, batch_output, seconds_per_item, *args, **kwargs):
+        detections: list[YoloDetection]
+        for image_id, detections in zip(item_ids, batch_output):
+            for d in detections:
+                bbox = BoundingBox(x1=d.x1, y1=d.y1, x2=d.x2, y2=d.y2)
                 self.results.append(
                     self.make_detection(image_id, bbox, seconds_per_item)
                 )
