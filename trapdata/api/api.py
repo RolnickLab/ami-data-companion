@@ -17,30 +17,14 @@ from fastapi.middleware.gzip import GZipMiddleware
 
 from ..common.logs import logger  # noqa: F401
 from ..ml import offline_vectors, trained_heads, training
-from ..ml.utils import resolve_model_url
 from . import settings
-from .models.classification import (
-    APIMothClassifier,
-    InsectOrderClassifier,
-    MothClassifierBinary,
-    MothClassifierBioCLIP25Newfoundland,
-    MothClassifierBioCLIP25Panama,
-    MothClassifierGlobal,
-    MothClassifierPanama,
-    MothClassifierPanama2024,
-    MothClassifierQuebecVermont,
-    MothClassifierTuringAnguilla,
-    MothClassifierTuringCostaRica,
-    MothClassifierTuringKenyaUganda,
-    MothClassifierUKDenmark,
-    register_retrained_heads,
-)
-from .models.localization import APIMothDetector
-from .schemas import (
-    AlgorithmCategoryMapResponse,
-    AlgorithmConfigResponse,
-    DetectionResponse,
-    PipelineConfigResponse,
+from .pipelines import (
+    PIPELINE_CHOICES,
+    ProcessEndpointPipelineStageRunner,
+    initialize_service_info,
+    make_pipeline_config_response,
+    register_retrained_pipelines,
+    select_pipelines,
 )
 from .schemas import PipelineRequest as PipelineRequest_
 from .schemas import PipelineResultsResponse as PipelineResponse_
@@ -68,196 +52,35 @@ app = fastapi.FastAPI(lifespan=lifespan)
 app.add_middleware(GZipMiddleware)
 
 
-CLASSIFIER_CHOICES = {
-    "panama_moths_2023": MothClassifierPanama,
-    "panama_moths_2024": MothClassifierPanama2024,
-    "quebec_vermont_moths_2023": MothClassifierQuebecVermont,
-    "uk_denmark_moths_2023": MothClassifierUKDenmark,
-    "costa_rica_moths_turing_2024": MothClassifierTuringCostaRica,
-    "anguilla_moths_turing_2024": MothClassifierTuringAnguilla,
-    "kenya-uganda_moths_turing_2024": MothClassifierTuringKenyaUganda,
-    "global_moths_2024": MothClassifierGlobal,
-    "moth_binary": MothClassifierBinary,
-    "insect_orders_2025": InsectOrderClassifier,
-    "bioclip_2_5_newfoundland": MothClassifierBioCLIP25Newfoundland,
-    "bioclip_2_5_panama": MothClassifierBioCLIP25Panama,
-}
-
-# Heads this service retrained in an earlier run are offered alongside the ones it ships
-# with, so a restart does not lose them.
-register_retrained_heads(CLASSIFIER_CHOICES)
-
-
-def parse_pipeline_setting(value: str) -> list[str]:
-    """Split the AMI_PIPELINES setting, a comma-separated list of slugs, into slugs."""
-    return [slug.strip() for slug in value.split(",") if slug.strip()]
-
-
-def select_pipelines(
-    slugs: list[str] | None = None,
-) -> dict[str, type[APIMothClassifier]]:
-    """
-    Return the pipelines this service offers, keyed by slug.
-
-    Offering a pipeline means downloading and loading its models to describe it, which
-    takes time, so a deployment can offer a subset. The slugs come from the argument when one is given,
-    such as the worker's --pipeline option, and otherwise from the AMI_PIPELINES
-    setting, a comma-separated list. When neither names a pipeline, every pipeline in
-    CLASSIFIER_CHOICES is offered. An unknown slug raises ValueError, so a typo stops
-    the service at startup instead of quietly leaving a pipeline out.
-    """
-    from_setting = slugs is None
-    if slugs is None:
-        slugs = parse_pipeline_setting(settings.pipelines)
-    if not slugs:
-        return dict(CLASSIFIER_CHOICES)
-    unknown = [slug for slug in slugs if slug not in CLASSIFIER_CHOICES]
-    if unknown:
-        where = " in the AMI_PIPELINES setting" if from_setting else ""
-        raise ValueError(
-            f"Unknown pipeline(s){where}: {', '.join(unknown)}. "
-            f"Must be one of: {', '.join(CLASSIFIER_CHOICES)}"
-        )
-    selected = {slug: CLASSIFIER_CHOICES[slug] for slug in slugs}
-    # Heads this service retrained are always offered: they exist only because someone
-    # trained them here to use them, and no setting written before the run can name them.
-    selected.update(
-        (slug, classifier)
-        for slug, classifier in CLASSIFIER_CHOICES.items()
-        if slug.startswith(trained_heads.RETRAINED_PREFIX)
-    )
-    return selected
-
-
 def _offered_pipeline_slugs() -> list[str]:
     """
     Name the pipelines for the request and response schema, so that the API docs list
     only the pipelines this server offers.
 
-    The schema is built once, when this module is imported. Every ami command imports
-    this module, so an invalid AMI_PIPELINES setting must not break the import: it
-    falls back to every pipeline here, and the API server still refuses to start,
-    because initialize_service_info calls select_pipelines again at startup.
+    The schema is built once, when this module is imported. An invalid AMI_PIPELINES
+    setting must not break the import, so it falls back to every pipeline here. The
+    API server still refuses to start, because initialize_service_info calls
+    select_pipelines again at startup.
     """
     try:
         return list(select_pipelines())
     except ValueError:
-        return list(CLASSIFIER_CHOICES)
+        return list(PIPELINE_CHOICES)
 
 
 _offered_pipeline_choices = {slug: slug for slug in _offered_pipeline_slugs()}
 PipelineChoice = enum.Enum("PipelineChoice", _offered_pipeline_choices)
 
 
-def should_filter_detections(Classifier: type[APIMothClassifier]) -> bool:
-    if Classifier in [MothClassifierBinary, InsectOrderClassifier]:
-        return False
-    else:
-        return True
-
-
-def make_category_map_response(
-    model: APIMothDetector | APIMothClassifier,
-) -> AlgorithmCategoryMapResponse:
-    categories_sorted_by_index = sorted(model.category_map.items(), key=lambda x: x[0])
-    # as list of dicts:
-    categories_sorted_by_index = [
-        {
-            "index": index,
-            "label": label,
-            "taxon_rank": model.default_taxon_rank,
-        }
-        for index, label in categories_sorted_by_index
-    ]
-    label_strings_sorted_by_index = [cat["label"] for cat in categories_sorted_by_index]
-    return AlgorithmCategoryMapResponse(
-        data=categories_sorted_by_index,
-        labels=label_strings_sorted_by_index,
-        uri=resolve_model_url(model.labels_path),
-    )
-
-
-def make_algorithm_response(
-    model: APIMothDetector | APIMothClassifier,
-) -> AlgorithmConfigResponse:
-    category_map = make_category_map_response(model) if model.category_map else None
-    return AlgorithmConfigResponse(
-        name=model.name,
-        key=model.get_key(),
-        task_type=model.task_type,
-        description=model.description,
-        category_map=category_map,
-        uri=resolve_model_url(model.weights_path),
-        trainable=getattr(model, "trainable", False),
-        embedding_dimensions=getattr(model, "embedding_dimensions", None),
-    )
-
-
-def make_algorithm_config_response(
-    model: APIMothDetector | APIMothClassifier,
-) -> AlgorithmConfigResponse:
-    category_map = make_category_map_response(model)
-    return AlgorithmConfigResponse(
-        name=model.name,
-        key=model.get_key(),
-        task_type=model.task_type,
-        description=model.description,
-        category_map=category_map,
-        uri=resolve_model_url(model.weights_path),
-        trainable=getattr(model, "trainable", False),
-        embedding_dimensions=getattr(model, "embedding_dimensions", None),
-    )
-
-
-def make_pipeline_config_response(
-    Classifier: type[APIMothClassifier],
-    slug: str,
-) -> PipelineConfigResponse:
-    """
-    Create a configuration for an entire pipeline, given a species classifier class.
-    """
-    algorithms = []
-
-    detector = APIMothDetector(
-        source_images=[],
-    )
-    algorithms.append(make_algorithm_config_response(detector))
-
-    if should_filter_detections(Classifier):
-        binary_classifier = MothClassifierBinary(
-            source_images=[],
-            detections=[],
-            terminal=False,
-        )
-        algorithms.append(make_algorithm_config_response(binary_classifier))
-
-    classifier = Classifier(
-        source_images=[],
-        detections=[],
-        batch_size=settings.classification_batch_size,
-        num_workers=settings.num_workers,
-        terminal=True,
-    )
-    algorithms.append(make_algorithm_config_response(classifier))
-
-    return PipelineConfigResponse(
-        name=classifier.name,
-        slug=slug,
-        description=classifier.description,
-        version=1,
-        algorithms=algorithms,
-    )
-
-
 def _retrained_pipeline_slug(value: str) -> str:
     if not (
-        value.startswith(trained_heads.RETRAINED_PREFIX) and value in CLASSIFIER_CHOICES
+        value.startswith(trained_heads.RETRAINED_PREFIX) and value in PIPELINE_CHOICES
     ):
         raise ValueError(f"Unknown pipeline '{value}'")
     return value
 
 
-# A head trained after startup is offered at once (register_retrained_heads), but the enum
+# A head trained after startup is offered at once (register_retrained_pipelines), but the enum
 # was built at import, so its slug is accepted here instead.
 RetrainedPipelineSlug = typing.Annotated[
     str, pydantic.AfterValidator(_retrained_pipeline_slug)
@@ -290,8 +113,6 @@ async def root():
 @app.post("/process", tags=["services"])  # new endpoint
 @app.post("/process/", tags=["services"])  # new endpoint
 async def process(data: PipelineRequest) -> PipelineResponse:
-    algorithms_used: dict[str, AlgorithmConfigResponse] = {}
-
     # Ensure that the source images are unique, filter out duplicates
     source_images_index = {
         source_image.id: source_image for source_image in data.source_images
@@ -312,86 +133,27 @@ async def process(data: PipelineRequest) -> PipelineResponse:
 
     start_time = time.time()
 
-    Classifier = CLASSIFIER_CHOICES[str(data.pipeline)]
+    pipeline_slug = str(data.pipeline)
+    pipeline_definition = PIPELINE_CHOICES[pipeline_slug]
 
-    detector = APIMothDetector(
+    pipeline_stage_runner = ProcessEndpointPipelineStageRunner(
+        pipeline_definition=pipeline_definition,
+        pipeline_slug=pipeline_slug,
+        config=data.config,
         source_images=source_images,
-        batch_size=settings.localization_batch_size,
-        num_workers=settings.num_workers,
-        # single=True if len(source_images) == 1 else False,
-        single=True,  # @TODO solve issues with reading images in multiprocessing
     )
-    detector_results = detector.run()
-    num_pre_filter = len(detector_results)
-    algorithms_used[detector.get_key()] = make_algorithm_response(detector)
-
-    detections_for_terminal_classifier: list[DetectionResponse] = []
-    detections_to_return: list[DetectionResponse] = []
-
-    if should_filter_detections(Classifier):
-        filter = MothClassifierBinary(
-            source_images=source_images,
-            detections=detector_results,
-            batch_size=settings.classification_batch_size,
-            num_workers=settings.num_workers,
-            # single=True if len(detector_results) == 1 else False,
-            single=True,  # @TODO solve issues with reading images in multiprocessing
-            terminal=False,
-        )
-        filter.run()
-        algorithms_used[filter.get_key()] = make_algorithm_response(filter)
-
-        # Compare num detections with num moth detections
-        num_post_filter = len(filter.results)
-        logger.info(
-            f"Binary classifier returned {num_post_filter} of {num_pre_filter} detections"
-        )
-
-        # Filter results based on positive_binary_label
-        moth_detections = []
-        non_moth_detections = []
-        for detection in filter.results:
-            for classification in detection.classifications:
-                if classification.classification == filter.positive_binary_label:
-                    moth_detections.append(detection)
-                elif classification.classification == filter.negative_binary_label:
-                    non_moth_detections.append(detection)
-                break
-        detections_for_terminal_classifier += moth_detections
-        detections_to_return += non_moth_detections
-
-    else:
-        logger.info("Skipping binary classification filter")
-        detections_for_terminal_classifier += detector_results
-
-    logger.info(
-        f"Sending {len(detections_for_terminal_classifier)} of {num_pre_filter} "
-        "detections to the classifier"
-    )
-
-    classifier: APIMothClassifier = Classifier(
-        source_images=source_images,
-        detections=detections_for_terminal_classifier,
-        batch_size=settings.classification_batch_size,
-        num_workers=settings.num_workers,
-        # single=True if len(filtered_detections) == 1 else False,
-        single=True,  # @TODO solve issues with reading images in multiprocessing
-        example_config_param=data.config.example_config_param,
-        terminal=True,
-        # critera=data.config.criteria, # @TODO another approach to intermediate filter models
-    )
-    classifier.run()
+    detections_to_return = pipeline_stage_runner.run_pipeline_stages()
     end_time = time.time()
     seconds_elapsed = float(end_time - start_time)
-    algorithms_used[classifier.get_key()] = make_algorithm_response(classifier)
-
-    # Return all detections, including those that were not classified as moths
-    detections_to_return += classifier.results
 
     logger.info(
         f"Processed {len(source_images)} images in {seconds_elapsed:.2f} seconds"
     )
-    logger.info(f"Algorithms used: {list(algorithms_used.keys())}")
+    algorithm_keys = [
+        pipeline_stage.algorithm.get_key()
+        for pipeline_stage in pipeline_definition.stages
+    ]
+    logger.info(f"Pipeline {pipeline_slug} used algorithms: {algorithm_keys}")
     logger.info(f"Returning {len(detections_to_return)} detections")
     # print(all_detections)
 
@@ -463,47 +225,25 @@ def _describe_in_info(slug: str) -> None:
     if info is None or any(p.slug == slug for p in info.pipelines):
         return
     info.pipelines.append(
-        make_pipeline_config_response(CLASSIFIER_CHOICES[slug], slug=slug)
+        make_pipeline_config_response(
+            pipeline_definition=PIPELINE_CHOICES[slug], slug=slug
+        )
     )
-
-
-def initialize_service_info(
-    pipelines: list[str] | None = None,
-) -> ProcessingServiceInfoResponse:
-    """
-    Describe the pipelines this service offers, for the /info endpoint and for
-    registering the pipelines with Antenna.
-
-    Describing a pipeline loads its models into memory, so only the pipelines chosen
-    by select_pipelines are included.
-    """
-    pipeline_configs = [
-        make_pipeline_config_response(classifier_class, slug=key)
-        for key, classifier_class in select_pipelines(pipelines).items()
-    ]
-
-    _info = ProcessingServiceInfoResponse(
-        name="Antenna Inference API",
-        description=(
-            "The primary endpoint for processing images for the Antenna platform. "
-            "This API provides access to multiple detection and classification "
-            "algorithms by multiple labs for processing images of moths."
-        ),
-        pipelines=pipeline_configs,
-        # algorithms=list(algorithm_choices.values()),
-    )
-    return _info
 
 
 def _classifier_class(algorithm_key: str):
     """The classifier served under this pipeline slug or algorithm key, or None."""
-    classifier_class = CLASSIFIER_CHOICES.get(algorithm_key)
-    if classifier_class is None:
-        classifier_class = next(
-            (c for c in CLASSIFIER_CHOICES.values() if c.get_key() == algorithm_key),
-            None,
-        )
-    return classifier_class
+    pipeline_definition = PIPELINE_CHOICES.get(algorithm_key)
+    if pipeline_definition is not None:
+        return pipeline_definition.terminal_algorithm
+    return next(
+        (
+            pipeline_definition.terminal_algorithm
+            for pipeline_definition in PIPELINE_CHOICES.values()
+            if pipeline_definition.terminal_algorithm.get_key() == algorithm_key
+        ),
+        None,
+    )
 
 
 def _incumbent_head(algorithm_key: str) -> dict | None:
@@ -703,7 +443,12 @@ def _response_saved(saved: dict | None) -> dict | None:
 @app.post(
     "/train",
     tags=["training"],
-    responses={202: {"model": TrainAccepted, "description": "Accepted; the full result was sent to the callback URL."}},
+    responses={
+        202: {
+            "model": TrainAccepted,
+            "description": "Accepted; the full result was sent to the callback URL.",
+        }
+    },
 )
 async def train(data: TrainRequest) -> TrainResponse:
     """
@@ -773,11 +518,14 @@ async def train(data: TrainRequest) -> TrainResponse:
     if data.save:
         name = data.name or f"head-{datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}"
         saved = training.save_head(
-            result, pathlib.Path(trained_heads.TRAINED_HEADS_DIR), name, algorithm_key=data.algorithm_key
+            result,
+            pathlib.Path(trained_heads.TRAINED_HEADS_DIR),
+            name,
+            algorithm_key=data.algorithm_key,
         )
         # Offer it straight away. The head it was trained from stays where it is; this
         # adds a choice rather than replacing one.
-        register_retrained_heads(CLASSIFIER_CHOICES)
+        register_retrained_pipelines(PIPELINE_CHOICES)
         pipeline_slug = trained_heads.slug_for(name)
         _describe_in_info(pipeline_slug)
 

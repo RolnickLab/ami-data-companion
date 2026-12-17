@@ -229,13 +229,43 @@ ami api
 
 View the interactive API docs at http://localhost:2000/
 
-By default the API offers every pipeline and loads the models for all of them when it starts. To offer only some pipelines, and load only their models, list their slugs in `AMI_PIPELINES`, separated by commas. The slugs are the keys of `CLASSIFIER_CHOICES` in `trapdata/api/api.py`. The interactive API docs list only these pipelines, a request for any other pipeline is rejected, and an unknown slug stops the server at startup.
+By default the API offers every pipeline and loads the models for all of them when it starts. To offer only some pipelines, and load only their models, list their slugs in `AMI_PIPELINES`, separated by commas. The slugs are the keys of `PIPELINE_CHOICES` in `trapdata/api/pipelines.py`. The interactive API docs list only these pipelines, a request for any other pipeline is rejected, and an unknown slug stops the server at startup.
 
 ```sh
 AMI_PIPELINES=moth_binary,global_moths_2024 ami api
 ```
 
 The Antenna worker and `ami worker register` read the same setting.
+
+## Defining pipelines
+
+A pipeline is a list of steps, called pipeline stages, that the API server and the Antenna worker run on each image. Each pipeline stage runs one algorithm, which is one model. The pipelines on offer are the entries of `PIPELINE_CHOICES` in `trapdata/api/pipelines.py`, keyed by slug.
+
+A pipeline has three kinds of pipeline stage, in this order:
+
+1. The detector, which finds the insects in each image. Every pipeline has exactly one, and it comes first.
+2. Zero or more filters. A filter is a classifier with `pass_labels`. Detections whose top label from the filter is one of the pass labels go on to the next pipeline stage. The other detections are returned with the filter's label, marked non-terminal.
+3. The terminal classifier, which comes last and gives the detections that reach it their final label. It is marked `terminal=True`.
+
+An algorithm, identified by its key, may appear only once in a pipeline, because each detection keeps one label per algorithm key. The detector must subclass `APIObjectDetector` and every classifier must subclass `APIMothClassifier`. A pipeline that breaks a rule raises an error that names the rule when `trapdata/api/pipelines.py` is imported, so the service does not start.
+
+To add a pipeline from existing algorithms, add an entry to `PIPELINE_CHOICES`. This example detects insects, keeps the moths, and classifies them with the global species model:
+
+```python
+PIPELINE_CHOICES = {
+    # ...
+    "my_global_moths": PipelineDefinition(
+        stages=(
+            PipelineStage(algorithm=APIMothDetector),
+            PipelineStage(algorithm=MothClassifierBinary, pass_labels=("moth",)),
+            PipelineStage(algorithm=MothClassifierGlobal, terminal=True),
+        ),
+        name="Global moths (my deployment)",
+    ),
+}
+```
+
+`name` and `description` are what an operator sees when choosing a pipeline. Set them when the new pipeline uses the same terminal classifier as another pipeline, so the two can be told apart. `AMI_PIPELINES`, described above, selects which pipelines a deployment offers.
 
 ## Running the Antenna Worker
 

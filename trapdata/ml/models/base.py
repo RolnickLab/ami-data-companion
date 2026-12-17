@@ -130,6 +130,16 @@ class InferenceBaseClass:
 
     @classmethod
     def get_key(cls):
+        """Return the string that identifies this algorithm: the class's ``key``
+        when it sets one, otherwise a slug of its ``name``.
+
+        Pipelines and results tell algorithms apart by this key, so renaming an
+        algorithm changes its identity. The same algorithm must be recognisable
+        across processing services and databases, which a slug of a name does
+        not guarantee, so the plan is to identify each algorithm by a UUID
+        instead. Compare algorithms through ``get_key()``, never by ``name``,
+        so that change stays in this one place.
+        """
         if hasattr(cls, "key") and cls.key:  # type: ignore
             return cls.key  # type: ignore
         else:
