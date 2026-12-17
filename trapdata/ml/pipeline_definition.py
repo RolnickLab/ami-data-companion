@@ -83,12 +83,15 @@ class PipelineDefinition:
     unset, the terminal algorithm's are used, so set them whenever two pipelines
     share a terminal algorithm.
 
-    Example, with API model classes: detect, keep the moths, classify them::
+    Example, with API model classes: detect, keep the moths and butterflies
+    (the order Lepidoptera), classify them::
 
         PipelineDefinition(
             stages=(
                 PipelineStage(algorithm=APIMothDetector),
-                PipelineStage(algorithm=MothClassifierBinary, pass_labels=("moth",)),
+                PipelineStage(
+                    algorithm=InsectOrderClassifier, pass_labels=("Lepidoptera",)
+                ),
                 PipelineStage(algorithm=MothClassifierGlobal, terminal=True),
             ),
             name="Global moths",

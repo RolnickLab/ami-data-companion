@@ -249,7 +249,7 @@ A pipeline has three kinds of pipeline stage, in this order:
 
 An algorithm, identified by its key, may appear only once in a pipeline, because each detection keeps one label per algorithm key. The detector must subclass `APIObjectDetector` and every classifier must subclass `APIMothClassifier`. A pipeline that breaks a rule raises an error that names the rule when `trapdata/api/pipelines.py` is imported, so the service does not start.
 
-To add a pipeline from existing algorithms, add an entry to `PIPELINE_CHOICES`. This example detects insects, keeps the moths, and classifies them with the global species model:
+To add a pipeline from existing algorithms, add an entry to `PIPELINE_CHOICES`. This example detects insects, keeps the moths and butterflies (the order Lepidoptera), and classifies them with the global species model:
 
 ```python
 PIPELINE_CHOICES = {
@@ -257,7 +257,7 @@ PIPELINE_CHOICES = {
     "my_global_moths": PipelineDefinition(
         stages=(
             PipelineStage(algorithm=APIMothDetector),
-            PipelineStage(algorithm=MothClassifierBinary, pass_labels=("moth",)),
+            PipelineStage(algorithm=InsectOrderClassifier, pass_labels=("Lepidoptera",)),
             PipelineStage(algorithm=MothClassifierGlobal, terminal=True),
         ),
         name="Global moths (my deployment)",

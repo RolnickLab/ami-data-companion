@@ -5,6 +5,7 @@ from unittest import TestCase
 from fastapi.testclient import TestClient
 
 from trapdata.api.api import PipelineChoice, PipelineRequest, PipelineResponse, app
+from trapdata.api.models.classification import InsectOrderClassifier
 from trapdata.api.pipelines import PIPELINE_CHOICES, make_pipeline_config_response
 from trapdata.api.schemas import PipelineConfigRequest
 from trapdata.api.tests.image_server import StaticFileTestServer
@@ -70,9 +71,9 @@ class TestInferenceAPI(TestCase):
 
     def test_pipeline_config_with_binary_classifier(self):
         """A pipeline's advertised config lists one algorithm per pipeline
-        stage, terminal classifier last. A species pipeline runs detector, binary
-        moth filter, then species classifier, so it advertises three; the
-        binary-only pipeline has no filter, so it advertises two.
+        stage, terminal classifier last. A species pipeline runs detector, order
+        filter, then species classifier, so it advertises three; the binary-only
+        pipeline has no filter, so it advertises two.
         """
         binary_pipeline_slug = "moth_binary"
         binary_pipeline = PIPELINE_CHOICES[binary_pipeline_slug]
@@ -90,7 +91,9 @@ class TestInferenceAPI(TestCase):
 
         self.assertEqual(len(pipeline_config.algorithms), 3)
         self.assertEqual(pipeline_config.algorithms[-1].key, species_classifier_key)
-        self.assertEqual(pipeline_config.algorithms[1].key, binary_classifier_key)
+        self.assertEqual(
+            pipeline_config.algorithms[1].key, InsectOrderClassifier.get_key()
+        )
 
         # A pipeline that finishes only with a binary classifier.
         pipeline_config_binary_only = make_pipeline_config_response(

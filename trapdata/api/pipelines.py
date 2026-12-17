@@ -41,20 +41,21 @@ from .schemas import (
 
 MOTH_DETECTOR = PipelineStage(algorithm=APIMothDetector)
 
-# The binary moth/non-moth filter used by every species pipeline: only "moth"
-# detections go on; the rest are returned with the non-moth label.
-MOTH_FILTER = PipelineStage(
-    algorithm=MothClassifierBinary,
-    pass_labels=(MothClassifierBinary.positive_binary_label,),
+# The order filter used by every species pipeline: only detections the Insect
+# Order Classifier labels Lepidoptera (moths and butterflies) go on; the rest
+# are returned with their order label.
+LEPIDOPTERA_ORDER_FILTER = PipelineStage(
+    algorithm=InsectOrderClassifier, pass_labels=("Lepidoptera",)
 )
 
 
 def _species_pipeline(classifier_class: type[APIMothClassifier]) -> PipelineDefinition:
-    """A pipeline that detects, keeps the moths, then classifies them."""
+    """A pipeline that detects insects, keeps the detections classified as
+    Lepidoptera, then classifies those to species."""
     return PipelineDefinition(
         stages=(
             MOTH_DETECTOR,
-            MOTH_FILTER,
+            LEPIDOPTERA_ORDER_FILTER,
             PipelineStage(algorithm=classifier_class, terminal=True),
         )
     )
