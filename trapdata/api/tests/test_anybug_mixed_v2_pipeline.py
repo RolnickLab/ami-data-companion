@@ -69,6 +69,7 @@ class TestAnyBugMixedV2Pipeline(TestCase):
         settings.antenna_api_batch_size = 1
         settings.num_workers = 0
         settings.localization_batch_size = 1
+        settings.antenna_result_post_max_bytes = 25 * 1024 * 1024
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         antenna_client = TestClient(antenna_app, follow_redirects=False)
         with patch_antenna_api_requests(antenna_client):
