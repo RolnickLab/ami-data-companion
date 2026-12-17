@@ -220,7 +220,7 @@ class APIMothClassifier(
     # These classes are combined with the ML-layer classes by multiple
     # inheritance, so a method name here must not be one the ML-layer classes
     # define (run, reset, predict_batch, save_results) unless it is meant to
-    # replace that behaviour, as run() does. run() reads images through the
+    # replace that behaviour, as run() and predict_batch() do. run() reads images through the
     # algorithm's own dataset; classify() takes images already in memory.
     @torch.no_grad()
     def classify(

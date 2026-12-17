@@ -6,14 +6,9 @@ import timm
 import torch
 from fastapi.testclient import TestClient
 
-from trapdata.api.api import (
-    CLASSIFIER_CHOICES,
-    PipelineChoice,
-    PipelineRequest,
-    PipelineResponse,
-    app,
-)
+from trapdata.api.api import PipelineChoice, PipelineRequest, PipelineResponse, app
 from trapdata.api.models.classification import APIMothClassifier
+from trapdata.api.pipelines import PIPELINE_CHOICES, PipelineStageRunner
 from trapdata.api.schemas import PipelineConfigRequest, SourceImageRequest
 from trapdata.api.tests.image_server import StaticFileTestServer
 from trapdata.ml.models.classification import Resnet50TimmClassifier
@@ -315,7 +310,9 @@ class TestFeatureExtractionMechanics(TestCase):
         features simply being switched off.
         """
         supported = {
-            key for key, cls in CLASSIFIER_CHOICES.items() if cls.supports_features()
+            pipeline_slug
+            for pipeline_slug, pipeline_definition in PIPELINE_CHOICES.items()
+            if pipeline_definition.terminal_algorithm.supports_features()
         }
         self.assertEqual(
             supported,
@@ -326,4 +323,30 @@ class TestFeatureExtractionMechanics(TestCase):
                 "uk_denmark_moths_2023",
             },
         )
-        self.assertFalse(CLASSIFIER_CHOICES["moth_binary"].supports_features())
+        self.assertFalse(
+            PIPELINE_CHOICES["moth_binary"].terminal_algorithm.supports_features()
+        )
+
+    def test_only_the_terminal_classifier_is_asked_for_features(self):
+        """The /process path and the worker map the config onto each classifier
+        the same way: logits for every classifier, features for the terminal one
+        only, because a filter such as the binary classifier has no backbone hook.
+        """
+        pipeline_stage_runner = PipelineStageRunner(
+            pipeline_definition=PIPELINE_CHOICES["panama_moths_2024"],
+            pipeline_slug="panama_moths_2024",
+            config=PipelineConfigRequest(include_features=True, include_logits=False),
+        )
+        filter_stage, terminal_stage = PIPELINE_CHOICES["panama_moths_2024"].stages[1:]
+        self.assertEqual(
+            pipeline_stage_runner.classifier_options_from_config(
+                pipeline_stage=filter_stage
+            ),
+            {"include_logits": False},
+        )
+        self.assertEqual(
+            pipeline_stage_runner.classifier_options_from_config(
+                pipeline_stage=terminal_stage
+            ),
+            {"include_logits": False, "include_features": True},
+        )
