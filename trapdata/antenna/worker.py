@@ -428,7 +428,10 @@ def _process_job(
                 pipeline_stage_runner = AntennaWorkerPipelineStageRunner(
                     pipeline_definition=pipeline_definition, pipeline_slug=pipeline
                 )
-                result_poster = ResultPoster(max_pending=MAX_PENDING_POSTS)
+                result_poster = ResultPoster(
+                    max_pending=MAX_PENDING_POSTS,
+                    max_post_bytes=settings.antenna_result_post_max_bytes,
+                )
 
             assert result_poster is not None, "ResultPoster not initialized"
             did_work = True
