@@ -15,6 +15,7 @@ from .models.classification import (
     InsectOrderClassifier,
     MothClassifierBinary,
     MothClassifierGlobal,
+    MothClassifierGlobalNemo,
     MothClassifierPanama,
     MothClassifierPanama2024,
     MothClassifierQuebecVermont,
@@ -105,6 +106,7 @@ PIPELINE_CHOICES: dict[str, PipelineDefinition] = {
         MothClassifierTuringKenyaUganda
     ),
     "global_moths_2024": _species_pipeline(MothClassifierGlobal),
+    "global_moths_nemo_2026": _species_pipeline(MothClassifierGlobalNemo),
     "moth_binary": PipelineDefinition(
         stages=(
             MOTH_DETECTOR,
