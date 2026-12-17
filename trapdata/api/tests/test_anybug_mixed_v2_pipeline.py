@@ -116,22 +116,27 @@ class TestAnyBugMixedV2Pipeline(TestCase):
             self._run_worker_job(pipeline_slug, 301)
 
         (posted,) = antenna_api_server.get_posted_results(301)
-        kinds = set()
+        order_is_lepidoptera_seen = set()
         for detection in posted.result.detections:
             (order,) = [
-                c
-                for c in detection.classifications
-                if c.algorithm.key == InsectOrderClassifier.get_key()
+                classification
+                for classification in detection.classifications
+                if classification.algorithm.key == InsectOrderClassifier.get_key()
             ]
             self.assertFalse(order.terminal)
-            terminal = [c for c in detection.classifications if c.terminal]
-            if order.classification == "Lepidoptera":
+            terminal_classifications = [
+                classification
+                for classification in detection.classifications
+                if classification.terminal
+            ]
+            is_lepidoptera = order.classification == "Lepidoptera"
+            if is_lepidoptera:
                 self.assertEqual(
-                    [c.algorithm.key for c in terminal],
+                    [c.algorithm.key for c in terminal_classifications],
                     [MothClassifierGlobal.get_key()],
                 )
             else:
-                self.assertEqual(terminal, [])
-            kinds.add(order.classification == "Lepidoptera")
+                self.assertEqual(terminal_classifications, [])
+            order_is_lepidoptera_seen.add(is_lepidoptera)
         # The test image holds both moths and other insects.
-        self.assertEqual(kinds, {True, False})
+        self.assertEqual(order_is_lepidoptera_seen, {True, False})
