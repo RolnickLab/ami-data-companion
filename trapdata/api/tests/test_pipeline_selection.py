@@ -311,9 +311,7 @@ def test_register_command_fails_on_an_invalid_setting(offered, monkeypatch):
 def retrained_head(monkeypatch):
     """A head this service retrained, registered the way /train registers one."""
     slug = f"{api.trained_heads.RETRAINED_PREFIX}-test-head"
-    monkeypatch.setitem(
-        api.CLASSIFIER_CHOICES, slug, api.CLASSIFIER_CHOICES["moth_binary"]
-    )
+    monkeypatch.setitem(api.PIPELINE_CHOICES, slug, api.PIPELINE_CHOICES["moth_binary"])
     return slug
 
 
@@ -346,7 +344,9 @@ def test_a_head_trained_after_startup_is_added_to_the_cached_info(
         name="retrained", slug=retrained_head, version=1, algorithms=[]
     )
     monkeypatch.setattr(
-        api, "make_pipeline_config_response", lambda cls, slug: described
+        api,
+        "make_pipeline_config_response",
+        lambda pipeline_definition, slug: described,
     )
 
     api._describe_in_info(retrained_head)

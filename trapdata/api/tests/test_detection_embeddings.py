@@ -7,8 +7,8 @@ weights: only the response wiring is under test.
 
 import datetime
 
-from trapdata.api.api import make_algorithm_response
 from trapdata.api.models.classification import MothClassifierBioCLIP25Newfoundland
+from trapdata.api.pipelines import make_algorithm_config_response
 from trapdata.api.schemas import AlgorithmReference, BoundingBox, DetectionResponse
 from trapdata.ml.models.base import ClassifierResult
 
@@ -66,9 +66,14 @@ def test_a_classifier_without_features_leaves_the_detection_without_embeddings()
     assert detection.embeddings is None
 
 
-def test_info_declares_the_embedding_length_antenna_checks_vectors_against():
+def test_info_declares_the_embedding_length_antenna_checks_vectors_against(
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        "trapdata.api.pipelines.make_category_map_response", lambda m: None
+    )
     classifier = object.__new__(MothClassifierBioCLIP25Newfoundland)
     classifier.category_map = None
     classifier.weights_path = None
 
-    assert make_algorithm_response(classifier).embedding_dimensions == 1024
+    assert make_algorithm_config_response(classifier).embedding_dimensions == 1024

@@ -7,6 +7,7 @@ worker both run pipelines through the code here.
 import torch
 
 from ..common.logs import logger
+from ..ml import trained_heads
 from ..ml.pipeline_definition import PipelineDefinition, PipelineStage
 from ..ml.utils import resolve_model_url
 from . import settings
@@ -181,7 +182,15 @@ def select_pipelines(
             f"Unknown pipeline(s){where}: {', '.join(unknown)}. "
             f"Must be one of: {', '.join(PIPELINE_CHOICES)}"
         )
-    return {slug: PIPELINE_CHOICES[slug] for slug in slugs}
+    selected = {slug: PIPELINE_CHOICES[slug] for slug in slugs}
+    # Heads this service retrained are always offered: they exist only because someone
+    # trained them here to use them, and no setting written before the run can name them.
+    selected.update(
+        (slug, pipeline_definition)
+        for slug, pipeline_definition in PIPELINE_CHOICES.items()
+        if slug.startswith(trained_heads.RETRAINED_PREFIX)
+    )
+    return selected
 
 
 # ---------------------------------------------------------------------------
@@ -223,6 +232,8 @@ def make_algorithm_config_response(
         description=algorithm.description,
         category_map=category_map,
         uri=resolve_model_url(algorithm.weights_path),
+        trainable=getattr(algorithm, "trainable", False),
+        embedding_dimensions=getattr(algorithm, "embedding_dimensions", None),
     )
 
 

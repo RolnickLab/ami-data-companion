@@ -5,7 +5,7 @@ Only a classifier head over a frozen backbone is cheap enough to retrain, so the
 per algorithm rather than per service.
 """
 
-from trapdata.api.api import make_algorithm_config_response, make_algorithm_response
+from trapdata.api.pipelines import make_algorithm_config_response
 from trapdata.api.schemas import AlgorithmConfigResponse
 from trapdata.ml.models.base import InferenceBaseClass
 
@@ -33,9 +33,10 @@ def test_a_model_that_declares_trainable_is_reported_as_such(monkeypatch):
     """Antenna reads this to decide whether retraining can be offered."""
     model = _FakeModel()
     monkeypatch.setattr(model, "trainable", True, raising=False)
-    monkeypatch.setattr("trapdata.api.api.make_category_map_response", lambda m: None)
+    monkeypatch.setattr(
+        "trapdata.api.pipelines.make_category_map_response", lambda m: None
+    )
 
-    assert make_algorithm_response(model).trainable is True
     assert make_algorithm_config_response(model).trainable is True
 
 

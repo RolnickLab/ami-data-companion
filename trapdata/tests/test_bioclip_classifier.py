@@ -7,12 +7,12 @@ produced it. These tests check the wiring without downloading the backbone or a 
 import pytest
 import torch
 
-from trapdata.api.api import CLASSIFIER_CHOICES
 from trapdata.api.models.classification import (
     APIMothClassifier,
     MothClassifierBioCLIP25Newfoundland,
     MothClassifierBioCLIP25Panama,
 )
+from trapdata.api.pipelines import PIPELINE_CHOICES
 from trapdata.api.schemas import ClassificationResponse
 from trapdata.ml.models.base import ClassifierResult
 from trapdata.ml.models.bioclip import (
@@ -23,10 +23,13 @@ from trapdata.ml.models.bioclip import (
 
 
 def test_bioclip_classifiers_are_registered_pipelines():
-    assert CLASSIFIER_CHOICES["bioclip_2_5_newfoundland"] is (
+    assert PIPELINE_CHOICES["bioclip_2_5_newfoundland"].terminal_algorithm is (
         MothClassifierBioCLIP25Newfoundland
     )
-    assert CLASSIFIER_CHOICES["bioclip_2_5_panama"] is MothClassifierBioCLIP25Panama
+    assert (
+        PIPELINE_CHOICES["bioclip_2_5_panama"].terminal_algorithm
+        is MothClassifierBioCLIP25Panama
+    )
 
 
 def test_bioclip_classifiers_extend_the_api_classifier():
