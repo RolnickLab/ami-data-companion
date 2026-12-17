@@ -13,6 +13,8 @@ from trapdata.ml.models.classification import (
     MothNonMothClassifier,
     PanamaMothSpeciesClassifier2024,
     PanamaMothSpeciesClassifierMixedResolution2023,
+    PanamaPlusWithOODClassifier2025,
+    PanamaPlusWithOODClassifier2025v2,
     QuebecVermontMothSpeciesClassifier2024,
     TuringAnguillaSpeciesClassifier,
     TuringCostaRicaSpeciesClassifier,
@@ -91,6 +93,9 @@ class APIMothClassifier(
             batch_size=self.batch_size,
         )
 
+    def get_ood_score(self, preds):
+        pass
+
     @torch.no_grad()
     def predict_batch(self, batch: torch.Tensor) -> torch.Tensor:
         """Return the batch logits, stashing features for ``post_process_batch``.
@@ -121,6 +126,13 @@ class APIMothClassifier(
         if features is not None:
             features = features.cpu()
 
+        if self.class_prior is None:
+            ood_scores = np.max(predictions, axis=-1)
+        else:
+            ood_scores = np.max(predictions - self.class_prior, axis=-1)
+        # Ensure higher scores indicate more likelihood that it is OOD.
+        ood_scores = 1 - ood_scores
+
         batch_results = []
 
         for i, pred in enumerate(predictions):
@@ -134,6 +146,7 @@ class APIMothClassifier(
                 logit=logit,
                 scores=pred.tolist(),
                 features=feature_vec,
+                ood_score=float(ood_scores[i]),
             )
 
             batch_results.append(result)
@@ -143,19 +156,6 @@ class APIMothClassifier(
         return batch_results
 
     def get_best_label(self, predictions):
-        """
-        Convenience method to get the best label from the predictions, which are a list of tuples
-        in the order of the model's class index, NOT the values.
-
-        This must not modify the predictions list!
-
-        predictions look like:
-        [
-            ('label1', score1, logit1),
-            ('label2', score2, logit2),
-            ...
-        ]
-        """
         best_label = predictions.labels[np.argmax(predictions.scores)]
         return best_label
 
@@ -214,6 +214,7 @@ class APIMothClassifier(
             scores=predictions.scores,
             logits=predictions.logit,
             features=predictions.features,
+            ood_score=predictions.ood_score,
             inference_time=seconds_per_item,
             algorithm=AlgorithmReference(name=self.name, key=self.get_key()),
             timestamp=datetime.datetime.now(),
@@ -359,4 +360,14 @@ class MothClassifierGlobal(APIMothClassifier, GlobalMothSpeciesClassifier):
 
 
 class InsectOrderClassifier(APIMothClassifier, InsectOrderClassifier2025):
+    pass
+
+
+class MothClassifierPanamaPlus2025(APIMothClassifier, PanamaPlusWithOODClassifier2025):
+    pass
+
+
+class MothClassifierPanamaPlus2025v2(
+    APIMothClassifier, PanamaPlusWithOODClassifier2025v2
+):
     pass

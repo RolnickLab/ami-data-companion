@@ -17,6 +17,8 @@ from .models.classification import (
     MothClassifierGlobal,
     MothClassifierPanama,
     MothClassifierPanama2024,
+    MothClassifierPanamaPlus2025,
+    MothClassifierPanamaPlus2025v2,
     MothClassifierQuebecVermont,
     MothClassifierTuringAnguilla,
     MothClassifierTuringCostaRica,
@@ -95,6 +97,8 @@ def _anybug_species_pipeline(
 
 
 PIPELINE_CHOICES: dict[str, PipelineDefinition] = {
+    "panama_plus_moths_2025v2": _species_pipeline(MothClassifierPanamaPlus2025v2),
+    "panama_plus_moths_2025": _species_pipeline(MothClassifierPanamaPlus2025),
     "panama_moths_2023": _species_pipeline(MothClassifierPanama),
     "panama_moths_2024": _species_pipeline(MothClassifierPanama2024),
     "quebec_vermont_moths_2023": _species_pipeline(MothClassifierQuebecVermont),

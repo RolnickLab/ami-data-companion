@@ -21,6 +21,7 @@ from trapdata.ml.models.classification import (
     ClassificationIterableDatabaseDataset,
     MothNonMothClassifier,
     PanamaMothSpeciesClassifierMixedResolution2023,
+    PanamaPlusWithOODClassifier2025,
     QuebecVermontMothSpeciesClassifierMixedResolution,
     UKDenmarkMothSpeciesClassifierMixedResolution,
 )
@@ -507,6 +508,10 @@ class PanamaFeatureExtractor(
     FeatureExtractor, PanamaMothSpeciesClassifierMixedResolution2023
 ):
     name = "Features from Panama species model"
+
+
+class PanamaPlusFeatureExtractor(FeatureExtractor, PanamaPlusWithOODClassifier2025):
+    name = "Features from Panama Plus species model"
 
 
 def clear_sequences(monitoring_session: MonitoringSession, session: orm.Session):
