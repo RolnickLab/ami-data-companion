@@ -54,9 +54,9 @@ MOTH_FILTER = PipelineStage(
 )
 
 
-# The order filter used by the AnyBug species pipelines: only detections the
-# Insect Order Classifier labels Lepidoptera go on; the rest are returned with
-# their order label.
+# The order filter: only detections the Insect Order Classifier labels
+# Lepidoptera (moths and butterflies) go on; the rest are returned with their
+# order label.
 LEPIDOPTERA_ORDER_FILTER = PipelineStage(
     algorithm=InsectOrderClassifier, pass_labels=("Lepidoptera",)
 )
@@ -116,6 +116,20 @@ PIPELINE_CHOICES: dict[str, PipelineDefinition] = {
             MOTH_DETECTOR,
             PipelineStage(algorithm=InsectOrderClassifier, terminal=True),
         )
+    ),
+    "insect_orders_2025_global_moths_2024": PipelineDefinition(
+        stages=(
+            MOTH_DETECTOR,
+            LEPIDOPTERA_ORDER_FILTER,
+            PipelineStage(algorithm=MothClassifierGlobal, terminal=True),
+        ),
+        name=f"{MothClassifierGlobal.name} with Insect Order Filter",
+        description=(
+            "Classifies each detection to one of 16 insect orders. Moths and "
+            "butterflies (Lepidoptera) are identified to species with the "
+            f"{MothClassifierGlobal.name}; other insects are returned with "
+            "their order."
+        ),
     ),
     "anybug_mixed_v2_insect_orders_2025": PipelineDefinition(
         stages=(
@@ -428,7 +442,7 @@ class PipelineStageRunner:
                 )
                 if top_label is None:
                     num_unlabelled += 1
-                elif top_label in pipeline_stage.pass_labels:
+                elif pipeline_stage.passes_label(label=top_label):
                     passed_detections.append(detection)
                 else:
                     rejected_detections.append(detection)

@@ -216,8 +216,9 @@ def test_filter_leaves_out_detections_it_did_not_classify():
 
 
 def test_registered_filters_pass_only_labels_their_algorithm_can_predict():
-    """A misspelled pass label would turn every detection away without an
-    error. Reads each filter algorithm's label file, not its weights."""
+    """A pass label that matches none of the model's labels would turn every
+    detection away without an error. Reads each filter algorithm's label file,
+    not its weights."""
     filter_stages = [
         (pipeline_slug, pipeline_stage)
         for pipeline_slug, pipeline_definition in PIPELINE_CHOICES.items()
@@ -231,8 +232,17 @@ def test_registered_filters_pass_only_labels_their_algorithm_can_predict():
         labels = algorithm_class.__new__(algorithm_class).get_labels(
             algorithm_class.labels_path
         )
-        unknown = set(pipeline_stage.pass_labels) - set(labels.values())
-        assert not unknown, f"{pipeline_slug}: unknown pass labels {unknown}"
+        # Each pass label must match exactly one of the model's labels, by
+        # the filter's own letter-case rule.
+        matched_labels = [
+            label
+            for label in labels.values()
+            if pipeline_stage.passes_label(label=label)
+        ]
+        assert len(matched_labels) == len(pipeline_stage.pass_labels), (
+            f"{pipeline_slug}: pass labels {pipeline_stage.pass_labels} match "
+            f"the model labels {matched_labels}"
+        )
 
 
 def test_request_config_reaches_only_the_terminal_algorithm():
