@@ -16,11 +16,10 @@ Desktop app for analyzing images from autonomous insect monitoring stations usin
 </tr>
 </table>
 
-
 ## Dependencies
 
+- Requires Python >=3.10, <3.13 (tested on 3.10 and 3.12). Use [uv](https://docs.astral.sh/uv/) (recommended), [Anaconda](https://www.anaconda.com/), or [PyEnv](https://github.com/pyenv/pyenv) to manage Python versions.
 
-- Requires Python 3.10. Use [Anaconda](https://www.anaconda.com/) (or [miniconda](https://docs.conda.io/en/latest/miniconda.html)) if you need to maintain multiple versions of Python or are unfamiliar with using Python and scientific packages, it is especially helpful on Windows. [PyEnv](https://github.com/pyenv/pyenv) is also a popular tool for managing multiple versions of python if you are familiar with the command line.
 ## Installation (for non-developers)
 
 Install (or upgrade) the package with the following command
@@ -37,44 +36,37 @@ ami test pipeline
 
 ## Installation (for developers)
 
-Create an environment just for AMI and the data companion using conda (or virtualenv)
-
-```sh
-conda create -n ami python=3.10 anaconda
-```
-
-Clone the repository using the command line or the GitHub desktop app.
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) then clone and sync:
 
 ```sh
 git clone git@github.com:RolnickLab/ami-data-companion.git
+cd ami-data-companion
+uv sync
 ```
 
-Install as an editable package. This will install the dependencies and install the `trapdata` console command
+To include the desktop GUI dependencies:
 
 ```sh
-cd ami-data-companion
-pip install -e .
+uv sync --extra gui
 ```
 
 Test the whole backend pipeline without the GUI using this command
 
 ```sh
-python trapdata/tests/test_pipeline.py
-# or
-ami test pipeline
+uv run ami test pipeline
 ```
 
 Run all other tests with:
 
 ```sh
-ami test all
+uv run ami test all
 ```
 
 ## GUI Usage
 
 - Make a directory of sample images to test & learn the whole workflow more quickly.
 
-- Launch the app by opening a terminal and then typing the command ```ami gui```. You may need to activate your Python 3.10 environment first (`conda activate ami`).
+- Launch the app by opening a terminal and then typing the command `ami gui`. You may need to activate your Python 3.10 environment first (`conda activate ami`).
 
 - When the app GUI window opens, it will prompt you to select the root directory with your trapdata. Choose the directory with your sample images.
 
@@ -86,33 +78,39 @@ ami test all
 
 - The cropped images, reports, cached models & local database are stored in the "user data" directory which can be changed in the Settings panel. By default, the user data directory is in one of the locations below, You
 
-    macOS:
-    ```/Library/Application Support/trapdata/```
+  macOS:
+  `~/Library/Application Support/trapdata/`
 
-    Linux:
-    ```~/.config/trapdata```
+  Linux:
+  `~/.config/trapdata`
 
-    Windows:
-    ```%AppData%/trapdata```
+  Windows:
+  `%AppData%/trapdata`
 
 A short video of the application in use can be seen here: https://www.youtube.com/watch?v=DCPkxM_PvdQ
-
 
 ## CLI Usage
 
 Configure models and the image_base_path for the deployment images you want to process, then see the example workflow below. Help can be viewed for any of the subcommands with `ami export --help`.
 
 ### Settings
+
 There are two ways to configure settings
+
 1. Using the graphic interface:
-    - Run `ami gui` and click Settings. This will write settings to the file `trapdata.ini`
+   - Run `ami gui` and click Settings. This will write settings to the file `trapdata.ini`
 2. Using environment variables
-    - Copy `.env.example` to `.env` and edit the values, or
-    - Export the env variables to your shell environment
+   - Copy `.env.example` to `.env` and edit the values, or
+   - Export the env variables to your shell environment
 
 The CLI will read settings from either source, but will prioritize environment variables. The GUI only reads from `trapdata.ini`.
 
+Model weights and label maps are downloaded the first time each model is used. Most of the project's models are kept in the project's public object store, and their model classes name files by a path relative to it, so one setting decides where all of them come from. To download them from somewhere else, such as an object store on the same network as a compute cluster, set `AMI_MODEL_BASE_URL` in the environment or in `.env` (and `AMI_IMAGE_BASE_URL` for the sample trap images). The URL must use `https://`, so that a download cannot be swapped in transit; plain `http://` is accepted only for an object store on the same machine, reached as `localhost`, `127.0.0.1` or `::1`. A value with or without a trailing slash is accepted.
+
 ### Example workflow
+
+The AMI Data Companion operates using a pipeline for data processing. By default it lists input images, finds detections in them, identifies which images need to be classified to moth species using a moth/nonmoth threshold, computes features for each object, and performs a photo-to-photo tracking procedure.
+
 ```sh
 ami --help
 ami test pipeline
@@ -130,7 +128,40 @@ ami show occurrences
 ami export occurrences --format json --outfile denmark_sample.json --collect-images
 ```
 
+The models, batch sizes, thresholds, etc. used for each step of the pipeline can be changed by modifying `.env`.
 
+#### Example outputs
+
+```sh
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━┳━━━━━━━━┳━━━━━━━┓
+┃ Queue                       ┃ Unprocessed ┃ Queued ┃ Done  ┃
+┡━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━╇━━━━━━━━╇━━━━━━━┩
+│ Source images               │ 3500        │ 300    │ 200   │
+│ Detected objects            │ 1200        │ 1100   │ 100   │
+│ Unclassified objects        │ 0           │ 0      │ 50    │
+│ Detections without features │ 0           │ 0      │ 50    │
+│ Untracked detections        │ 0           │ 0      │ 50    │
+└─────────────────────────────┴─────────────┴────────┴───────┘
+```
+
+The "queue" column indicates the type of objects in the queue, e.g., images, detections, etc. The "unprocessed" column indicates how many of those objects have not gone through the next step in the pipeline. The "queue" column indicates how many of those objects will be put through the pipeline once the `ami run` command is run.
+
+For example, the outputs above indicate:
+
+- **Source images**: out of a total of 4000 original source images, 500 were queued. 200 of the images in the queue have been processed into detections.
+- **Detected objects**: In the 200 images, 1200 objects have been detected. All of were queued for the next steps of the pipeline. 100 have already moved into the next step
+- **Unclassified objects**: 50 of the detections met the detection threshold. The lack of objects in the last 3 rows of the "unprocessed" and "queued" table means that all of these have had features generated for them, classifications have been saved from them, and tracking has been completed for them.
+
+#### Troubleshooting queueing
+
+```sh
+ami queue --help
+ami queue clear # Clear images that haven't been processed into detections
+ami queue clear-everything # Clear queue for all of pipeline
+ami queue reprocess-detections # Add all detections to the queue for reprocessing (e.g. use a different classifier)
+ami queue unprocessed-images # Queue all images that have not been processed into detections
+ami queue unprocessed-detections # Queue all detections that have not been processed in later steps of the pipeline
+```
 
 ## Database
 
@@ -148,6 +179,7 @@ Change the database connection string in the GUI Settings to `postgresql://postg
 (or set it in the environment settings if only using the CLI)
 
 Stop and remove the database container:
+
 ```sh
 docker stop ami-db && docker remove ami-db
 ```
@@ -155,31 +187,32 @@ docker stop ami-db && docker remove ami-db
 A script is available in the repo source to run the commands above.
 `./scrips/start_db_container.sh`
 
-
-
 ## Adding new models
 
-1) Create a new inference class in `trapdata/ml/models/classification.py` or `trapdata/ml/models/localization.py`. All models inherit from `InferenceBaseClass`, but there are more specific classes for classification and localization and different architectures. Choose the appropriate class to inherit from. It's best to copy an existing inference class that is similar to the new model you are adding.
+1. Create a new inference class in `trapdata/ml/models/classification.py` or `trapdata/ml/models/localization.py`. All models inherit from `InferenceBaseClass`, but there are more specific classes for classification and localization and different architectures. Choose the appropriate class to inherit from. It's best to copy an existing inference class that is similar to the new model you are adding.
 
-2) Upload your model weights and category map to a cloud storage service and make sure the file is publicly accessible via a URL. The weights will be downloaded the first time the model is run. Alternatively, you can manually add the model weights to the configured `USER_DATA_PATH` directory under the subdir `USER_DATA_PATH/models/` (on macOS this is `~/Library/Application Support/trapdata/models`). However the model will not be available to other users unless they also manually add the model weights. The category map json file is simply a dict of species names and their indexes in your model's last layer. See the existing category maps for examples.
+2. Upload your model weights and category map somewhere publicly reachable over HTTPS, such as the project's object store or Hugging Face. For files in the project's object store, set `weights_path` and `labels_path` to paths relative to it, such as `moths/classification/<file>.pth`. They are joined to `AMI_MODEL_BASE_URL` when the model is loaded, so a deployment that sets that variable gets your model from the same place as all the others. For files hosted anywhere else, give the full `https://` URL and it is used as-is. The files are downloaded the first time the model is run. Alternatively, place the files in the local model cache yourself, named exactly as the last part of their URL (for example `fasterrcnn_resnet50_fpn_tz53qv9v.pt`); a file already there is used without downloading. The desktop app and the `ami` pipeline commands look in `USER_DATA_PATH/models/` (on macOS `~/Library/Application Support/trapdata/models`). The API server and the Antenna worker look in PyTorch's cache instead: `$TORCH_HOME/hub/models/`, by default `~/.cache/torch/hub/models/`. A model added this way is not available to other users unless they also add the files by hand. The category map json file is simply a dict of species names and their indexes in your model's last layer. See the existing category maps for examples.
 
-3) Select your model in the GUI settings or set the `SPECIES_CLASSIFICATION_MODEL` setting. If the model inherits from `SpeciesClassifier` class, it will automatically become one of the valid choices.
+3. Select your model in the GUI settings or set the `SPECIES_CLASSIFICATION_MODEL` setting. If the model inherits from `SpeciesClassifier` class, it will automatically become one of the valid choices.
 
 ## Clearing the cache & starting fresh
 
 Remove the index of images, all detections and classifications by removing the database file. This will not remove the images themselves, only the metadata about them. The database is located in the user data directory.
 
 On macOS:
-  ```
+
+```
 rm ~/Library/Application\ Support/trapdata/trapdata.db
 ```
 
 On Linux:
+
 ```
 rm ~/.config/trapdata/trapdata.db
 ```
 
 On Windows:
+
 ```
 del %AppData%\trapdata\trapdata.db
 ```
@@ -196,6 +229,99 @@ ami api
 
 View the interactive API docs at http://localhost:2000/
 
+By default the API offers every pipeline and loads the models for all of them when it starts. To offer only some pipelines, and load only their models, list their slugs in `AMI_PIPELINES`, separated by commas. The slugs are the keys of `PIPELINE_CHOICES` in `trapdata/api/pipelines.py`. The interactive API docs list only these pipelines, a request for any other pipeline is rejected, and an unknown slug stops the server at startup.
+
+```sh
+AMI_PIPELINES=moth_binary,global_moths_2024 ami api
+```
+
+The Antenna worker and `ami worker register` read the same setting.
+
+## Defining pipelines
+
+A pipeline is a list of steps, called pipeline stages, that the API server and the Antenna worker run on each image. Each pipeline stage runs one algorithm, which is one model. The pipelines on offer are the entries of `PIPELINE_CHOICES` in `trapdata/api/pipelines.py`, keyed by slug.
+
+A pipeline has three kinds of pipeline stage, in this order:
+
+1. The detector, which finds the insects in each image. Every pipeline has exactly one, and it comes first.
+2. Zero or more filters. A filter is a classifier with `pass_labels`. Detections whose top label from the filter is one of the pass labels go on to the next pipeline stage. The other detections are returned with the filter's label, marked non-terminal.
+3. The terminal classifier, which comes last and gives the detections that reach it their final label. It is marked `terminal=True`.
+
+An algorithm, identified by its key, may appear only once in a pipeline, because each detection keeps one label per algorithm key. The detector must subclass `APIObjectDetector` and every classifier must subclass `APIMothClassifier`. A pipeline that breaks a rule raises an error that names the rule when `trapdata/api/pipelines.py` is imported, so the service does not start.
+
+To add a pipeline from existing algorithms, add an entry to `PIPELINE_CHOICES`. This example detects insects, keeps the moths, and classifies them with the global species model:
+
+```python
+PIPELINE_CHOICES = {
+    # ...
+    "my_global_moths": PipelineDefinition(
+        stages=(
+            PipelineStage(algorithm=APIMothDetector),
+            PipelineStage(algorithm=MothClassifierBinary, pass_labels=("moth",)),
+            PipelineStage(algorithm=MothClassifierGlobal, terminal=True),
+        ),
+        name="Global moths (my deployment)",
+    ),
+}
+```
+
+`name` and `description` are what an operator sees when choosing a pipeline. Set them when the new pipeline uses the same terminal classifier as another pipeline, so the two can be told apart. `AMI_PIPELINES`, described above, selects which pipelines a deployment offers.
+
+## Running the Antenna Worker
+
+The worker polls the Antenna platform API for queued image processing jobs, downloads images, runs detection and classification, and posts results back to Antenna.
+
+**Setup:**
+
+1. Get your Antenna auth token from your Antenna project settings
+2. Configure the worker in `.env`:
+
+```sh
+AMI_ANTENNA_API_BASE_URL=https://antenna.insectai.org/api/v2  # Or your Antenna instance
+AMI_ANTENNA_API_AUTH_TOKEN=your_token_here
+AMI_ANTENNA_API_BATCH_SIZE=4
+AMI_NUM_WORKERS=2  # Safe for REST API (atomic task dequeue)
+# AMI_MODEL_BASE_URL=https://models.example.org/ami-models/  # Optional: download model weights from another object store
+# AMI_PIPELINES=moth_binary,global_moths_2024  # Optional: process and register only these pipelines
+```
+
+**Register pipelines (optional):**
+
+Register available ML pipelines with your Antenna projects. This registers the pipelines listed in `AMI_PIPELINES`, or every pipeline if it is not set, and loads their models to describe them. Registration only adds pipelines: if you later remove one from `AMI_PIPELINES`, Antenna keeps it registered for this service, so requests for it are rejected and queued jobs for it are not picked up until it is removed from the processing service in Antenna.
+
+```sh
+ami worker register --project 1 --project 2
+# Or register for all accessible projects:
+ami worker register
+```
+
+**Run the worker:**
+
+```sh
+# Process the pipelines in AMI_PIPELINES, or all pipelines if it is not set:
+ami worker
+
+# Or name the pipeline(s) to process, which takes precedence over AMI_PIPELINES:
+ami worker --pipeline moth_binary
+ami worker --pipeline moth_binary --pipeline panama_moths_2024
+```
+
+The worker will:
+
+1. Poll Antenna for jobs matching the specified pipeline(s)
+2. Download images from the job queue
+3. Run detection and classification
+4. Post results back to Antenna
+5. Repeat until queue is empty, then sleep and poll again
+
+**Notes:**
+
+- Multiple workers can run in parallel (they won't duplicate work)
+- Auth token ties results to your Antenna project
+- Worker continues running until interrupted (Ctrl+C)
+- Safe to run multiple workers on different machines
+
+For more information, see the [Antenna platform documentation](https://github.com/RolnickLab/antenna).
 
 ## Web UI demo (Gradio)
 

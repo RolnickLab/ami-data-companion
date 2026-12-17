@@ -1,5 +1,6 @@
 import json
 from dataclasses import dataclass
+from math import ceil
 from typing import Union
 
 import numpy as np
@@ -14,7 +15,12 @@ from trapdata import logger
 from trapdata.common.schemas import FilePath
 from trapdata.common.utils import slugify
 from trapdata.db.models.queue import QueueManager
-from trapdata.ml.utils import StopWatch, get_device, get_or_download_file
+from trapdata.ml.utils import (
+    StopWatch,
+    get_device,
+    get_or_download_file,
+    resolve_model_url,
+)
 
 
 class BatchEmptyException(Exception):
@@ -123,6 +129,16 @@ class InferenceBaseClass:
 
     @classmethod
     def get_key(cls):
+        """Return the string that identifies this algorithm: the class's ``key``
+        when it sets one, otherwise a slug of its ``name``.
+
+        Pipelines and results tell algorithms apart by this key, so renaming an
+        algorithm changes its identity. The same algorithm must be recognisable
+        across processing services and databases, which a slug of a name does
+        not guarantee, so the plan is to identify each algorithm by a UUID
+        instead. Compare algorithms through ``get_key()``, never by ``name``,
+        so that change stays in this one place.
+        """
         if hasattr(cls, "key") and cls.key:  # type: ignore
             return cls.key  # type: ignore
         else:
@@ -131,7 +147,7 @@ class InferenceBaseClass:
     def get_weights(self, weights_path):
         if weights_path:
             return get_or_download_file(
-                weights_path,
+                resolve_model_url(weights_path),
                 self.user_data_path or torch.hub.get_dir(),
                 prefix="models",
             )
@@ -141,7 +157,7 @@ class InferenceBaseClass:
     def get_labels(self, labels_path) -> dict[int, str]:
         if labels_path:
             local_path = get_or_download_file(
-                labels_path,
+                resolve_model_url(labels_path),
                 self.user_data_path or torch.hub.get_dir(),
                 prefix="models",
             )
@@ -214,7 +230,7 @@ class InferenceBaseClass:
         Example:
 
         model = torch.nn.Module()
-        checkpoint = torch.load(self.weights, map_location=self.device)
+        checkpoint = load_model_checkpoint(self.weights, self.device)
         model.load_state_dict(checkpoint["model_state_dict"])
         model = model.to(self.device)
         model.eval()
@@ -222,14 +238,16 @@ class InferenceBaseClass:
         """
         raise NotImplementedError
 
-    def get_features(
+    def forward_with_features(
         self, batch_input: torch.Tensor
-    ) -> tuple[torch.Tensor, torch.Tensor] | None:
-        """
-        Default get_features method for models that don't implement  feature extraction.
-        """
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """Run the model, returning its logits and the backbone features behind them.
 
-        return None
+        Both come from one forward pass; fetching features separately would run
+        the backbone twice. Subclasses that expose a backbone override this, so
+        the default returns ``None`` for features.
+        """
+        return self.model(batch_input), None
 
     def get_transforms(self) -> torchvision.transforms.Compose:
         """
@@ -274,11 +292,11 @@ class InferenceBaseClass:
         """
         if self.single:
             logger.info(
-                f"Preparing dataloader with batch size of {self.batch_size} in single worker mode."
+                f"Preparing {self.name} inference dataloader (batch_size={self.batch_size}, single worker mode)"
             )
         else:
             logger.info(
-                f"Preparing dataloader with batch size of {self.batch_size} and {self.num_workers} workers."
+                f"Preparing {self.name} inference dataloader (batch_size={self.batch_size}, dataloader_workers={self.num_workers})"
             )
         dataloader_args = {
             "num_workers": 0 if self.single else self.num_workers,
@@ -328,8 +346,10 @@ class InferenceBaseClass:
 
     @torch.no_grad()
     def run(self):
-        torch.cuda.empty_cache()
-
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        logger.info(f"Running inference ({self.name})\n\n")
+        num_batches_total = ceil(len(self.dataloader) / self.batch_size)
         for i, batch in enumerate(self.dataloader):
             if not batch:
                 # @TODO review this once we switch to streaming IterableDataset
@@ -339,7 +359,7 @@ class InferenceBaseClass:
             item_ids, batch_input = batch
 
             logger.info(
-                f"Processing batch {i+1}, about {len(self.dataloader)} remaining"
+                f"Processing batch {i+1}, about {num_batches_total-i} batches remaining ({self.name})"
             )
 
             # @TODO the StopWatch doesn't seem to work when there are multiple workers,
@@ -360,15 +380,15 @@ class InferenceBaseClass:
             logger.info(f"Saving results from {len(item_ids)} items")
 
             self.save_results(item_ids, batch_output, seconds_per_item=seconds_per_item)
-            logger.info(f"{self.name} Batch -- Done")
+            logger.info(f"{self.name} Batch {i+1} -- Done\n\n")
 
         logger.info(f"{self.name} -- Done")
 
 
 @dataclass
 class ClassifierResult:
+    labels: list[str] | None
+    logit: list[float] | None
+    scores: list[float]
     features: list[float] | None = None
-    logits: list[float] | None = None
     ood_score: float | None = None
-    labels: list[str] | None = None
-    scores: list[float] | None = None

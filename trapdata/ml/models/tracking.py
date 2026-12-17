@@ -21,9 +21,9 @@ from trapdata.ml.models.classification import (
     ClassificationIterableDatabaseDataset,
     MothNonMothClassifier,
     PanamaMothSpeciesClassifierMixedResolution2023,
+    PanamaPlusWithOODClassifier2025,
     QuebecVermontMothSpeciesClassifierMixedResolution,
     UKDenmarkMothSpeciesClassifierMixedResolution,
-    PanamaPlusWithOODClassifier2025
 )
 from trapdata.ml.utils import get_device
 
@@ -429,6 +429,13 @@ class UntrackedObjectsIterableDatabaseDataset(torch.utils.data.IterableDataset):
 
 
 class FeatureExtractor(InferenceBaseClass):
+    """A second inference pass that saves backbone features for local tracking.
+
+    ``Resnet50TimmClassifier.forward_with_features`` gets the same features out of
+    the classification pass instead, so it needs no extra pass over the queue, but
+    it returns them unnormalized where this class L1-normalizes.
+    """
+
     name = "Default Feature Extractor"
     stage = 4
     type = "feature_extractor"
@@ -457,7 +464,7 @@ class FeatureExtractor(InferenceBaseClass):
         # output = output.view(-1, output.size(0)).cpu()
         # output = output.reshape((output.shape[0],))
         batch_size = output.shape[0]
-        num_features = np.product(output.shape[1:])
+        num_features = np.prod(output.shape[1:])
 
         output = output.reshape(batch_size, num_features)
         output = output.cpu().numpy()
@@ -502,10 +509,8 @@ class PanamaFeatureExtractor(
 ):
     name = "Features from Panama species model"
 
-class PanamaPlusFeatureExtractor(
-    FeatureExtractor, 
-    PanamaPlusWithOODClassifier2025
-):
+
+class PanamaPlusFeatureExtractor(FeatureExtractor, PanamaPlusWithOODClassifier2025):
     name = "Features from Panama Plus species model"
 
 
@@ -605,7 +610,7 @@ def assign_sequence(
 
     Will create a new sequence if necessary. Saves their similarity and order to the database.
     """
-    obj_current.sequence_previous_cost = final_cost
+    obj_current.sequence_previous_cost = float(final_cost)
     obj_current.sequence_previous_id = obj_previous.id
     if obj_previous.sequence_id:
         obj_current.sequence_id = obj_previous.sequence_id

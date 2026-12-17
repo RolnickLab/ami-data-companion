@@ -4,7 +4,7 @@ import enum
 import pathlib
 import shutil
 import time
-from typing import Optional, Union
+from typing import Annotated, Optional, Union
 
 import pandas as pd
 import typer
@@ -355,7 +355,9 @@ def sessions(
 
 @cli.command()
 def captures(
-    date: Optional[datetime.datetime] = None,
+    date: Annotated[
+        Optional[datetime.datetime], typer.Argument(formats=["%Y-%m-%d"])
+    ] = None,
     format: ExportFormat = ExportFormat.json,
     outfile: Optional[pathlib.Path] = None,
 ) -> Optional[str]:

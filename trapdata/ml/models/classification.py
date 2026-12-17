@@ -6,8 +6,28 @@ import torchvision
 from trapdata import constants, logger
 from trapdata.db.models.detections import save_classified_objects
 from trapdata.db.models.queue import DetectedObjectQueue, UnclassifiedObjectQueue
+from trapdata.ml.utils import load_model_checkpoint
 
 from .base import InferenceBaseClass, imagenet_normalization
+
+
+class MaybeTensor:
+    """Convert PIL Image to tensor if the input is not already a tensor.
+
+    Allows classification transforms to be used with both PIL images
+    (e.g. ``ami api`` / database paths) and tensors (e.g. GPU pipeline in
+    antenna/worker.py) without a redundant GPU->CPU->GPU round-trip.
+    """
+
+    _to_tensor = torchvision.transforms.ToTensor()
+
+    def __call__(self, x):
+        if isinstance(x, torch.Tensor):
+            return x
+        return self._to_tensor(x)
+
+    def __repr__(self):
+        return f"{self.__class__.__name__}()"
 
 
 class ClassificationIterableDatabaseDataset(torch.utils.data.IterableDataset):
@@ -24,7 +44,9 @@ class ClassificationIterableDatabaseDataset(torch.utils.data.IterableDataset):
         return queue_count
 
     def __iter__(self):
-        while len(self):
+        logger.debug("Checking for records to classify...")
+        are_records = len(self) > 0
+        while are_records:
             worker_info = torch.utils.data.get_worker_info()
             logger.info(f"Using worker: {worker_info}")
 
@@ -37,6 +59,9 @@ class ClassificationIterableDatabaseDataset(torch.utils.data.IterableDataset):
                     [self.transform(record.cropped_image_data()) for record in records]
                 )
                 yield (item_ids, batch_data)
+            else:
+                are_records = False
+        logger.debug("No records left to classify")
 
     def transform(self, cropped_image):
         return self.image_transforms(cropped_image)
@@ -54,7 +79,7 @@ class EfficientNetClassifier(InferenceBaseClass):
         )
         model = model.to(self.device)
         # state_dict = torch.hub.load_state_dict_from_url(weights_url)
-        checkpoint = torch.load(self.weights, map_location=self.device)
+        checkpoint = load_model_checkpoint(self.weights, self.device)
         # The model state dict is nested in some checkpoints, and not in others
         state_dict = checkpoint.get("model_state_dict") or checkpoint
         model.load_state_dict(state_dict)
@@ -65,7 +90,7 @@ class EfficientNetClassifier(InferenceBaseClass):
         return torchvision.transforms.Compose(
             [
                 torchvision.transforms.Resize((self.input_size, self.input_size)),
-                torchvision.transforms.ToTensor(),
+                MaybeTensor(),
                 self.normalization,
             ]
         )
@@ -122,7 +147,7 @@ class ConvNeXtOrderClassifier(InferenceBaseClass):
             num_classes=num_classes,
         )
         model = model.to(self.device)
-        checkpoint = torch.load(self.weights, map_location=self.device)
+        checkpoint = load_model_checkpoint(self.weights, self.device)
         # The model state dict is nested in some checkpoints, and not in others
         state_dict = checkpoint.get("model_state_dict") or checkpoint
 
@@ -147,7 +172,7 @@ class ConvNeXtOrderClassifier(InferenceBaseClass):
             [
                 # self._pad_to_square(),
                 torchvision.transforms.Resize((self.input_size, self.input_size)),
-                torchvision.transforms.ToTensor(),
+                MaybeTensor(),
                 torchvision.transforms.Normalize(mean, std),
             ]
         )
@@ -173,7 +198,7 @@ class Resnet50Classifier_Turing(InferenceBaseClass):
         num_classes = len(self.category_map)
         model = Resnet50(num_classes=num_classes)
         model = model.to(self.device)
-        checkpoint = torch.load(self.weights, map_location=self.device)
+        checkpoint = load_model_checkpoint(self.weights, self.device)
         # The model state dict is nested in some checkpoints, and not in others
         state_dict = checkpoint.get("model_state_dict") or checkpoint
 
@@ -186,7 +211,7 @@ class Resnet50Classifier_Turing(InferenceBaseClass):
         return torchvision.transforms.Compose(
             [
                 torchvision.transforms.Resize((self.input_size, self.input_size)),
-                torchvision.transforms.ToTensor(),
+                MaybeTensor(),
                 torchvision.transforms.Normalize(mean, std),
             ]
         )
@@ -212,7 +237,7 @@ class Resnet50Classifier(InferenceBaseClass):
         model = Resnet50(num_classes=num_classes)
         model = model.to(self.device)
         # state_dict = torch.hub.load_state_dict_from_url(weights_url)
-        checkpoint = torch.load(self.weights, map_location=self.device)
+        checkpoint = load_model_checkpoint(self.weights, self.device)
         # The model state dict is nested in some checkpoints, and not in others
         state_dict = checkpoint.get("model_state_dict") or checkpoint
         model.load_state_dict(state_dict)
@@ -234,7 +259,7 @@ class Resnet50Classifier(InferenceBaseClass):
         return torchvision.transforms.Compose(
             [
                 self._pad_to_square(),
-                torchvision.transforms.ToTensor(),
+                MaybeTensor(),
                 torchvision.transforms.Resize(
                     (self.input_size, self.input_size), antialias=True  # type: ignore
                 ),
@@ -268,10 +293,11 @@ class Resnet50ClassifierLowRes(Resnet50Classifier):
         model.fc = torch.nn.Linear(num_ftrs, self.num_classes)
         model = model.to(self.device)
         assert self.weights, f"No weights path configured for {self.name}"
-        checkpoint = torch.load(self.weights, map_location=self.device)
+        checkpoint = load_model_checkpoint(self.weights, self.device)
         state_dict = checkpoint.get("model_state_dict") or checkpoint
         model.load_state_dict(state_dict)
         model.eval()
+        logger.debug(f"Loaded model ({self.name}) onto device {self.device}")
         return model
 
 
@@ -283,22 +309,28 @@ class Resnet50TimmClassifier(Resnet50Classifier):
             num_classes=self.num_classes,
         )
         assert self.weights, f"No weights path configured for {self.name}"
-        checkpoint = torch.load(self.weights, map_location=self.device)
+        checkpoint = load_model_checkpoint(self.weights, self.device)
         state_dict = checkpoint.get("model_state_dict") or checkpoint
         model.load_state_dict(state_dict)
         model.to(self.device)
         model.eval()
         return model
 
-    def get_features(self, batch_input: torch.Tensor) -> torch.Tensor:
-        logger.debug(
-            f"[{self.name}] get_features called with input shape: {batch_input.shape}"
-        )
-        features = self.model.forward_features(batch_input)  # [B, 2048, 4, 4]
-        # Flatten the features vector
-        features = torch.nn.functional.adaptive_avg_pool2d(features, output_size=(1, 1))
-        features = features.view(features.size(0), -1)
-        return features
+    @torch.no_grad()
+    def forward_with_features(
+        self, batch_input: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return logits plus the 2048-dim ResNet50 backbone features, in one pass.
+
+        ``forward_features`` produces the (B, 2048, H, W) maps that ``forward_head``
+        turns into logits, and into the pooled vector when asked for ``pre_logits``.
+        A second, older feature extractor lives in ``trapdata/ml/models/tracking.py``
+        (see the note there for how the two differ).
+        """
+        feature_maps = self.model.forward_features(batch_input)
+        logits = self.model.forward_head(feature_maps)
+        features = self.model.forward_head(feature_maps, pre_logits=True)
+        return logits, features
 
 
 class BinaryClassifier(Resnet50ClassifierLowRes):
@@ -342,8 +374,8 @@ class BinaryClassifier(Resnet50ClassifierLowRes):
 class MothNonMothClassifier2022(EfficientNetClassifier, BinaryClassifier):
     name = "Moth / Non-Moth Classifier"
     description = "Trained on May 6, 2022"
-    weights_path = "https://object-arbutus.cloud.computecanada.ca/ami-models/moths/classification/moth-nonmoth-effv2b3_20220506_061527_30.pth"
-    labels_path = "https://object-arbutus.cloud.computecanada.ca/ami-models/moths/classification/05-moth-nonmoth_category_map.json"
+    weights_path = "moths/classification/moth-nonmoth-effv2b3_20220506_061527_30.pth"
+    labels_path = "moths/classification/05-moth-nonmoth_category_map.json"
     positive_binary_label = "moth"
     negative_binary_label = "nonmoth"
 
@@ -352,14 +384,8 @@ class MothNonMothClassifier(BinaryClassifier):
     name = "Moth / Non-Moth Classifier"
     key = "moth_nonmoth_classifier"
     description = "Trained on April 17, 2024"
-    weights_path = (
-        "https://object-arbutus.cloud.computecanada.ca/ami-models/moths/classification/"
-        "moth-nonmoth_resnet50_20240417_b4fe3efe.pth"
-    )
-    labels_path = (
-        "https://object-arbutus.cloud.computecanada.ca/ami-models/moths/classification/"
-        "05-moth-nonmoth_category_map.json"
-    )
+    weights_path = "moths/classification/" "moth-nonmoth_resnet50_20240417_b4fe3efe.pth"
+    labels_path = "moths/classification/" "05-moth-nonmoth_category_map.json"
     positive_binary_label = "moth"
     negative_binary_label = "nonmoth"
 
@@ -424,12 +450,11 @@ class QuebecVermontMothSpeciesClassifierMixedResolution(
         "Trained on February 24, 2022 using mix of low & med resolution images"
     )
     weights_path = (
-        "https://object-arbutus.cloud.computecanada.ca/ami-models/moths/classification/"
+        "moths/classification/"
         "moths_quebecvermont_resnet50_randaug_mixres_128_fev24.pth"
     )
     labels_path = (
-        "https://object-arbutus.cloud.computecanada.ca/ami-models/moths/classification/"
-        "quebec-vermont_moth-category-map_19Jan2023.json"
+        "moths/classification/" "quebec-vermont_moth-category-map_19Jan2023.json"
     )
 
 
@@ -437,52 +462,38 @@ class TuringCostaRicaSpeciesClassifier(SpeciesClassifier, Resnet50Classifier_Tur
     name = "Turing Costa Rica Species Classifier"
     description = "Trained on 4th June 2024 by Turing team using Resnet50 model."
     weights_path = (
-        "https://object-arbutus.cloud.computecanada.ca/ami-models/moths/classification/"
+        "moths/classification/"
         "turing-costarica_v03_resnet50_2024-06-04-16-17_state.pt"
     )
-    labels_path = (
-        "https://object-arbutus.cloud.computecanada.ca/ami-models/moths/classification/"
-        "03_costarica_data_category_map.json"
-    )
+    labels_path = "moths/classification/" "03_costarica_data_category_map.json"
 
 
 class TuringAnguillaSpeciesClassifier(SpeciesClassifier, Resnet50Classifier_Turing):
     name = "Turing Anguilla Species Classifier"
     description = "Trained on 28th June 2024 by Turing team using Resnet50 model."
     weights_path = (
-        "https://object-arbutus.cloud.computecanada.ca/ami-models/moths/classification/"
-        "turing-anguilla_v01_resnet50_2024-06-28-17-01_state.pt"
+        "moths/classification/" "turing-anguilla_v01_resnet50_2024-06-28-17-01_state.pt"
     )
-    labels_path = (
-        "https://object-arbutus.cloud.computecanada.ca/ami-models/moths/classification/"
-        "01_anguilla_data_category_map.json"
-    )
+    labels_path = "moths/classification/" "01_anguilla_data_category_map.json"
 
 
 class TuringKenyaUgandaSpeciesClassifier(SpeciesClassifier, Resnet50Classifier_Turing):
     name = "Turing Kenya and Uganda Species Classifier"
     description = "Trained on 19th November 2024 by Turing team using Resnet50 model."
     weights_path = (
-        "https://object-arbutus.cloud.computecanada.ca/ami-models/moths/classification/"
+        "moths/classification/"
         "turing-kenya-uganda_v01_resnet50_2024-11-19-18-44_state.pt"
     )
-    labels_path = (
-        "https://object-arbutus.cloud.computecanada.ca/ami-models/moths/classification/"
-        "01_kenya-uganda_data_category_map.json"
-    )
+    labels_path = "moths/classification/" "01_kenya-uganda_data_category_map.json"
 
 
 class TuringUKSpeciesClassifier(SpeciesClassifier, Resnet50Classifier_Turing):
     name = "Turing UK Species Classifier"
     description = "Trained on 13th May 2024 by Turing team using Resnet50 model."
     weights_path = (
-        "https://object-arbutus.cloud.computecanada.ca/ami-models/moths/classification/"
-        "turing-uk_v03_resnet50_2024-05-13-10-03_state.pt"
+        "moths/classification/" "turing-uk_v03_resnet50_2024-05-13-10-03_state.pt"
     )
-    labels_path = (
-        "https://object-arbutus.cloud.computecanada.ca/ami-models/moths/classification/"
-        "03_uk_data_category_map.json"
-    )
+    labels_path = "moths/classification/" "03_uk_data_category_map.json"
 
 
 class UKDenmarkMothSpeciesClassifierMixedResolution(
@@ -499,12 +510,10 @@ class UKDenmarkMothSpeciesClassifierMixedResolution(
     name = "UK & Denmark Species Classifier"
     description = "Trained on April 3, 2023 using mix of low & med resolution images."
     weights_path = (
-        "https://object-arbutus.cloud.computecanada.ca/ami-models/moths/classification/"
-        "uk-denmark-moths-mixedres-20230403_140131_30.pth"
+        "moths/classification/" "uk-denmark-moths-mixedres-20230403_140131_30.pth"
     )
     labels_path = (
-        "https://object-arbutus.cloud.computecanada.ca/ami-models/moths/classification/"
-        "01-moths-ukdenmark_v2_category_map_species_names.json"
+        "moths/classification/" "01-moths-ukdenmark_v2_category_map_species_names.json"
     )
 
 
@@ -512,13 +521,9 @@ class PanamaMothSpeciesClassifierMixedResolution(SpeciesClassifier, Resnet50Clas
     name = "Panama Species Classifier"
     description = "Trained on December 22, 2022 using a mix of low & med resolution images. 148 species."
     weights_path = (
-        "https://object-arbutus.cloud.computecanada.ca/ami-models/moths/classification/"
-        "panama_moth-model_v01_resnet50_2023-01-24-09-51.pt"
+        "moths/classification/" "panama_moth-model_v01_resnet50_2023-01-24-09-51.pt"
     )
-    labels_path = (
-        "https://object-arbutus.cloud.computecanada.ca/ami-models/moths/classification/"
-        "panama_moth-category-map_24Jan2023.json"
-    )
+    labels_path = "moths/classification/" "panama_moth-category-map_24Jan2023.json"
 
 
 class PanamaMothSpeciesClassifierMixedResolution2023(
@@ -532,12 +537,9 @@ class PanamaMothSpeciesClassifierMixedResolution2023(
     description = (
         "Trained on November 11th, 2023 using a corrected species list of 1060 classes."
     )
-    weights_path = (
-        "https://object-arbutus.cloud.computecanada.ca/ami-models/moths/classification/"
-        "panama_resetnet50_best_5aeb515a.pth"
-    )
+    weights_path = "moths/classification/" "panama_resetnet50_best_5aeb515a.pth"
     labels_path = (
-        "https://object-arbutus.cloud.computecanada.ca/ami-models/moths/classification/"
+        "moths/classification/"
         "03_moths_centralAmerica_category_map-202311110-with-names.json"
     )
 
@@ -553,14 +555,8 @@ class GlobalMothSpeciesClassifier(SpeciesClassifier, Resnet50TimmClassifier):
         "Trained on August 28th, 2024 for 29,176 species. "
         "https://wandb.ai/moth-ai/global-moth-classifier/runs/h0cuqrbc/overview"
     )
-    weights_path = (
-        "https://object-arbutus.cloud.computecanada.ca/ami-models/moths/classification/"
-        "global_resnet50_20240828_b06d3b3a.pth"
-    )
-    labels_path = (
-        "https://object-arbutus.cloud.computecanada.ca/ami-models/moths/classification/"
-        "global_category_map_with_names_20240828.json"
-    )
+    weights_path = "moths/classification/" "global_resnet50_20240828_b06d3b3a.pth"
+    labels_path = "moths/classification/" "global_category_map_with_names_20240828.json"
 
 
 class QuebecVermontMothSpeciesClassifier2024(SpeciesClassifier, Resnet50TimmClassifier):
@@ -574,12 +570,11 @@ class QuebecVermontMothSpeciesClassifier2024(SpeciesClassifier, Resnet50TimmClas
         "https://wandb.ai/moth-ai/ami-gbif-fine-grained/runs/1x53zmp2/overview"
     )
     weights_path = (
-        "https://object-arbutus.cloud.computecanada.ca/ami-models/moths/classification/"
-        "quebec-vermont_resnet50_baseline_20240417_950de764.pth"
+        "moths/classification/" "quebec-vermont_resnet50_baseline_20240417_950de764.pth"
     )
 
     labels_path = (
-        "https://object-arbutus.cloud.computecanada.ca/ami-models/moths/classification/"
+        "moths/classification/"
         "01_ami-gbif_fine-grained_ne-america_category_map-with_names.json"
     )
 
@@ -595,11 +590,10 @@ class UKDenmarkMothSpeciesClassifier2024(SpeciesClassifier, Resnet50TimmClassifi
         "https://wandb.ai/moth-ai/ami-gbif-fine-grained/runs/x5u7jcbf/overview"
     )
     weights_path = (
-        "https://object-arbutus.cloud.computecanada.ca/ami-models/moths/classification/"
-        "uk-denmark_resnet50_baseline_20240417_55250a8b.pth"
+        "moths/classification/" "uk-denmark_resnet50_baseline_20240417_55250a8b.pth"
     )
     labels_path = (
-        "https://object-arbutus.cloud.computecanada.ca/ami-models/moths/classification/"
+        "moths/classification/"
         "02_ami-gbif_fine-grained_w-europe_category_map-with_names.json"
     )
 
@@ -616,11 +610,10 @@ class PanamaMothSpeciesClassifier2024(SpeciesClassifier, Resnet50TimmClassifier)
     )
 
     weights_path = (
-        "https://object-arbutus.cloud.computecanada.ca/ami-models/moths/classification/"
-        "panama_resnet50_baseline_20240417_edbb46dd.pth"
+        "moths/classification/" "panama_resnet50_baseline_20240417_edbb46dd.pth"
     )
     labels_path = (
-        "https://object-arbutus.cloud.computecanada.ca/ami-models/moths/classification/"
+        "moths/classification/"
         "03_ami-gbif_fine-grained_c-america_category_map-with_names.json"
     )
 
@@ -628,8 +621,10 @@ class PanamaMothSpeciesClassifier2024(SpeciesClassifier, Resnet50TimmClassifier)
 class InsectOrderClassifier2025(SpeciesClassifier, ConvNeXtOrderClassifier):
     name = "Insect Order Classifier"
     description = "ConvNeXt-T based insect order classifier for 16 classes trained by Mila in January 2025"
-    weights_path = "https://object-arbutus.cloud.computecanada.ca/ami-models/insect_orders/convnext_tiny_in22k_worder0.5_wbinary0.5_run2_checkpoint.pt"
-    labels_path = "https://object-arbutus.cloud.computecanada.ca/ami-models/insect_orders/insect_order_category_map.json"
+    weights_path = (
+        "insect_orders/convnext_tiny_in22k_worder0.5_wbinary0.5_run2_checkpoint.pt"
+    )
+    labels_path = "insect_orders/insect_order_category_map.json"
     default_taxon_rank = "ORDER"
 
 

@@ -1,7 +1,6 @@
 # Can these be imported from the OpenAPI spec yaml?
 import datetime
 import pathlib
-from typing import Optional
 
 import PIL.Image
 import pydantic
@@ -111,18 +110,20 @@ class ClassificationResponse(pydantic.BaseModel):
         ),
         repr=False,  # Too long to display in the repr
     )
-    logits: list[float] = pydantic.Field(
-        default_factory=list,
-        description=(
-            "The raw logits output by the model, before any calibration or "
-            "normalization."
-        ),
-        repr=False,  # Too long to display in the repr
-    )
-    features: Optional[list[float]] = pydantic.Field(
+    logits: list[float] | None = pydantic.Field(
         default=None,
         description=(
-            "Intermediate features extracted from the model before the classification head"
+            "Raw logits (unnormalized model outputs) for each class. "
+            "Omitted when include_logits=false in the pipeline config."
+        ),
+        repr=False,
+    )
+    features: list[float] | None = pydantic.Field(
+        default=None,
+        description=(
+            "Feature vector (embedding) extracted from the model backbone before "
+            "the classification head. Only included when include_features=true in "
+            "the pipeline config."
         ),
         repr=False,
     )
@@ -267,6 +268,23 @@ class PipelineConfigRequest(pydantic.BaseModel):
         description="Example of a configuration parameter for a pipeline.",
         examples=[3],
     )
+    include_features: bool = pydantic.Field(
+        default=False,
+        description=(
+            "Whether to include feature vectors (embeddings) in classification "
+            "responses. Feature vectors are 2048-dim floats extracted from the "
+            "model backbone. Disabled by default to reduce response size."
+        ),
+    )
+    include_logits: bool = pydantic.Field(
+        default=True,
+        description=(
+            "Whether to include raw logits in classification responses. "
+            "Logits are the unnormalized model outputs before softmax. "
+            "On by default: downstream consumers re-score classifications from "
+            "them. Turn it off to reduce response size."
+        ),
+    )
 
 
 class PipelineRequest(pydantic.BaseModel):
@@ -300,7 +318,9 @@ class PipelineResultsResponse(pydantic.BaseModel):
         description=(
             "A dictionary of all algorithms used in the pipeline, including their "
             "class list and other metadata, keyed by the algorithm key."
+            "DEPRECATED: Use the algorithms list in PipelineConfigResponse instead."
         ),
+        deprecated=True,
     )
     total_time: float
     source_images: list[SourceImageResponse]
