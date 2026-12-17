@@ -124,7 +124,9 @@ def test_every_pipeline_advertises_a_distinct_name():
     platform's picker. Reads class attributes only, so no weights load."""
     slug_by_name: dict[str, str] = {}
     for slug, pipeline_definition in PIPELINE_CHOICES.items():
-        advertised = pipeline_definition.name or pipeline_definition.last_algorithm.name
+        advertised = (
+            pipeline_definition.name or pipeline_definition.terminal_algorithm.name
+        )
         assert advertised not in slug_by_name, (
             f"{slug!r} and {slug_by_name[advertised]!r} both advertise the name "
             f"{advertised!r}; set PipelineDefinition.name on one of them"
@@ -325,7 +327,9 @@ def test_pipeline_without_terminal_stage_returns_each_detection_once():
         stages=(
             PipelineStage(algorithm=StubDetector),
             PipelineStage(algorithm=stub_filter("extra", {"d0": "a", "d1": "b"})),
-        )
+        ),
+        name="Stub pipeline without a terminal stage",
+        description="Labels every detection and marks no label terminal.",
     )
 
     returned = _run_like_process(pipeline_definition, ["d0", "d1"])
@@ -348,7 +352,9 @@ def test_filter_then_stage_without_pass_labels_and_no_terminal_stage():
                 pass_labels=("pass",),
             ),
             PipelineStage(algorithm=stub_filter("extra", {"d0": "a", "d1": "b"})),
-        )
+        ),
+        name="Stub pipeline without a terminal stage",
+        description="Labels every detection and marks no label terminal.",
     )
 
     returned = _run_like_process(pipeline_definition, ["d0", "d1"])

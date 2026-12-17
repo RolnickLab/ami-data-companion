@@ -281,7 +281,8 @@ def make_pipeline_config_response(
     Describe a pipeline for /info: one algorithm per pipeline stage, in order.
 
     The advertised name and description come from the pipeline when it sets them
-    and from the last algorithm otherwise.
+    and from the terminal algorithm otherwise. A pipeline without a terminal
+    stage always sets them.
     """
     algorithm_configs = [
         make_algorithm_config_response(
@@ -290,11 +291,11 @@ def make_pipeline_config_response(
         for pipeline_stage in pipeline_definition.stages
     ]
 
-    last_algorithm = pipeline_definition.last_algorithm
+    terminal_algorithm = pipeline_definition.terminal_algorithm
     return PipelineConfigResponse(
-        name=pipeline_definition.name or last_algorithm.name,
+        name=pipeline_definition.name or terminal_algorithm.name,
         slug=slug,
-        description=pipeline_definition.description or last_algorithm.description,
+        description=pipeline_definition.description or terminal_algorithm.description,
         version=1,
         algorithms=algorithm_configs,
     )

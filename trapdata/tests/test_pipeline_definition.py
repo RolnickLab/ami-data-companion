@@ -83,6 +83,11 @@ RULE_VIOLATIONS = {
         ValueError,
         r"Pipeline stage 2 \(MothNonMothClassifier\) is terminal but not last",
     ),
+    "no terminal stage and no name": (
+        lambda: PipelineDefinition((DETECTOR, PipelineStage(MothNonMothClassifier))),
+        ValueError,
+        "must set name and description",
+    ),
     "algorithm used twice": (
         lambda: PipelineDefinition(
             (

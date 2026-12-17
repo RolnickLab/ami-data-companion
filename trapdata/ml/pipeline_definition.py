@@ -104,8 +104,9 @@ class PipelineDefinition:
     are checked on construction.
 
     ``name`` and ``description`` are what a user choosing a pipeline sees. When
-    unset, the last algorithm's are used, so set them whenever two pipelines
-    share a last algorithm.
+    unset, the terminal algorithm's are used, so set them whenever two pipelines
+    share a terminal algorithm. A pipeline without a terminal stage has no
+    algorithm to take them from, so it must set both.
 
     Example, with API model classes: detect, keep the moths, classify them::
 
@@ -165,6 +166,11 @@ class PipelineDefinition:
                     f"Pipeline stage {position} ({algorithm_name}) is terminal but "
                     "not last; only the last pipeline stage may set terminal=True"
                 )
+        if not pipeline_stages[-1].terminal and not (self.name and self.description):
+            raise ValueError(
+                "A pipeline without a terminal pipeline stage must set name and "
+                "description; there is no terminal algorithm to take them from"
+            )
         classes_by_algorithm_key: dict[str, list[str]] = {}
         for pipeline_stage in pipeline_stages:
             classes_by_algorithm_key.setdefault(
@@ -178,7 +184,8 @@ class PipelineDefinition:
                 )
 
     @property
-    def last_algorithm(self) -> type[InferenceBaseClass]:
-        """The algorithm class of the last pipeline stage, which is the terminal
-        one when the pipeline has a terminal stage."""
-        return self.stages[-1].algorithm
+    def terminal_algorithm(self) -> type[InferenceBaseClass] | None:
+        """The algorithm class of the terminal pipeline stage, which is last, or
+        None for a pipeline without a terminal stage."""
+        last_pipeline_stage = self.stages[-1]
+        return last_pipeline_stage.algorithm if last_pipeline_stage.terminal else None
