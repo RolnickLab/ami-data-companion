@@ -197,6 +197,7 @@ class _StubAPIClassifier(APIMothClassifier, _RandomWeightTimmClassifier):
         self.terminal = True
         self.results = []
         self._last_features = None
+        self.class_prior = None
         self.include_features = kwargs.get("include_features", False)
         self.include_logits = kwargs.get("include_logits", True)
 
@@ -319,6 +320,8 @@ class TestFeatureExtractionMechanics(TestCase):
             {
                 "global_moths_2024",
                 "panama_moths_2024",
+                "panama_plus_moths_2025",
+                "panama_plus_moths_2025v2",
                 "quebec_vermont_moths_2023",
                 "uk_denmark_moths_2023",
             },
