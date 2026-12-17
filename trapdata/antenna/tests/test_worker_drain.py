@@ -235,11 +235,10 @@ def _fake_batches(n: int) -> list[dict]:
 
 
 @patch("trapdata.antenna.worker.ResultPoster")
-@patch("trapdata.antenna.worker.APIMothDetector")
+@patch("trapdata.antenna.worker.AntennaWorkerPipelineStageRunner")
 @patch("trapdata.antenna.worker._process_batch", return_value=(1, 0, [], 0.0, 0.0))
-@patch("trapdata.antenna.worker.should_filter_detections", return_value=False)
 @patch.dict(
-    "trapdata.antenna.worker.CLASSIFIER_CHOICES",
+    "trapdata.antenna.worker.PIPELINE_CHOICES",
     {"fake_pipeline": MagicMock()},
 )
 @patch("trapdata.antenna.worker.get_rest_dataloader")
@@ -273,9 +272,8 @@ class TestProcessJobStopsAtBatchBoundary(TestCase):
     def test_stops_after_current_batch(
         self,
         mock_loader,
-        mock_should_filter,
         mock_process_batch,
-        mock_detector,
+        mock_pipeline_stage_runner,
         mock_poster_cls,
     ):
         mock_loader.return_value = _fake_batches(3)
@@ -306,9 +304,8 @@ class TestProcessJobStopsAtBatchBoundary(TestCase):
     def test_without_stop_request_all_batches_run(
         self,
         mock_loader,
-        mock_should_filter,
         mock_process_batch,
-        mock_detector,
+        mock_pipeline_stage_runner,
         mock_poster_cls,
     ):
         mock_loader.return_value = _fake_batches(3)
