@@ -3,7 +3,6 @@ Which pipelines this service offers and how one runs. The API server and the Ant
 worker both run pipelines through the code here.
 """
 
-
 import torch
 
 from ..common.logs import logger
@@ -459,7 +458,22 @@ class PipelineStageRunner:
             detections_to_return += rejected_detections
             detections_for_next_pipeline_stage = passed_detections
 
+        if not settings.include_scores:
+            drop_scores(detections_to_return)
         return detections_to_return
+
+
+def drop_scores(detections: list[DetectionResponse]) -> None:
+    """Remove the per-class scores from every classification, keeping the logits
+    they are computed from. Runs after the filters, which route by label."""
+    for detection in detections:
+        for classification in detection.classifications:
+            if not classification.logits:
+                raise ValueError(
+                    f"Classification by {classification.algorithm.key} has no logits, "
+                    "so its scores cannot be dropped"
+                )
+            classification.scores = []
 
 
 def top_label_for_algorithm(

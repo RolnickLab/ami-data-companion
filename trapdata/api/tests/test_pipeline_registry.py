@@ -199,6 +199,28 @@ def test_each_detection_keeps_its_own_labels():
     assert rejected.scores == [1.0]
 
 
+def test_scores_are_left_out_when_turned_off(monkeypatch):
+    """With include_scores off, every returned classification keeps its logits
+    and loses its scores, on both paths, and filters still route by label."""
+    monkeypatch.setattr(pipelines.settings, "include_scores", False)
+    filter_algorithm = stub_filter("filter", {"d0": "pass", "d1": "reject"})
+    terminal_algorithm = stub_terminal({"d0": "Species A"})
+    pipeline_definition = stub_pipeline_definition(filter_algorithm, terminal_algorithm)
+
+    for returned in (
+        _run_like_process(pipeline_definition, ["d0", "d1"]),
+        _run_like_worker(pipeline_definition, ["d0", "d1"]),
+    ):
+        by_id = {d.source_image_id: labels_by_algorithm_key(d) for d in returned}
+        assert by_id["d0"] == {
+            "filter": ("pass", False),
+            "species": ("Species A", True),
+        }
+        assert by_id["d1"] == {"filter": ("reject", False)}
+        classifications = [c for d in returned for c in d.classifications]
+        assert all(c.scores == [] and c.logits == [0.0] for c in classifications)
+
+
 def test_filter_leaves_out_detections_it_did_not_classify():
     """A detection the filter did not label (its crop's image could not be
     opened) is neither passed on nor returned, as for the binary moth filter."""

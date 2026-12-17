@@ -76,6 +76,11 @@ class Settings(BaseSettings):
     antenna_service_name: str = "AMI Data Companion"
     antenna_api_batch_size: int = 24
 
+    # Send each classification's per-class softmax scores as well as its logits.
+    # Scores are softmax(logits), so turning this off roughly halves each result.
+    # Only turn it off for an Antenna that derives scores from logits (antenna#1563).
+    include_scores: bool = True
+
     # Pipelines to offer, as a comma-separated list of slugs from PIPELINE_CHOICES in
     # trapdata/api/pipelines.py. The API server, the Antenna worker and pipeline registration
     # load models only for these pipelines. Empty means every pipeline.
