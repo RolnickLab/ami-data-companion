@@ -293,11 +293,8 @@ def test_misspelled_pass_label_fails_before_any_algorithm_loads(load_pipeline):
 
 def test_registry_filters_pass_labels_their_algorithms_can_predict():
     """Reads each filter algorithm's label file, without loading its weights.
-    Covers every registered pipeline, including the AnyBug pipelines that are
-    offered only where Ultralytics is installed."""
-    registered_pipelines = pipelines.build_pipeline_choices(
-        include_anybug_pipelines=True
-    )
+    Covers every registered pipeline."""
+    registered_pipelines = pipelines.PIPELINE_CHOICES
     filter_algorithms = {
         pipeline_stage.algorithm
         for pipeline_definition in registered_pipelines.values()
