@@ -31,12 +31,11 @@ dependencies = [
     "torch>=2.5",
     "torchvision>=0.20",
     "typer>=0.12.3,<1",
-    # YOLO26 checkpoints, such as the AnyBug detector, need Ultralytics 8.4.
-    "ultralytics>=8.4",
-    # Ultralytics depends on opencv-python, which needs display libraries that
-    # headless servers lack. The headless build provides the same cv2 module
-    # without them, and [tool.uv] below leaves opencv-python out.
-    "opencv-python-headless>=4.6,<5",
+    # Ultralytics as its own project publishes it for servers: the same code as
+    # the "ultralytics" package, but it depends on opencv-python-headless, which
+    # needs no display libraries. YOLO26 checkpoints, such as the AnyBug
+    # detector, need version 8.4.
+    "ultralytics-opencv-headless>=8.4",
     "uvicorn>=0.20",
 ]
 
@@ -70,12 +69,6 @@ ami = "trapdata.cli.base:cli"
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
-
-[tool.uv]
-# Leave out opencv-python so only the headless build installs cv2 (see the
-# opencv-python-headless dependency above). pip does not read this setting; the
-# README gives the extra steps for a pip install.
-override-dependencies = ["opencv-python ; sys_platform == 'never'"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

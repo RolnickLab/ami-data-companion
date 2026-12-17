@@ -34,18 +34,7 @@ Optionally test the installation with the following command
 ami test pipeline
 ```
 
-### OpenCV on a pip install
-
-The AnyBug detector runs on [Ultralytics](https://docs.ultralytics.com/), which depends on `opencv-python`. That build of OpenCV needs display libraries (such as `libGL`) and fails to import on a server that does not have them. This package also depends on `opencv-python-headless`, which provides the same `cv2` module without them.
-
-`pip` installs both builds into the same `cv2` folder. On a desktop this works. On a server, or if `import cv2` fails, keep only the headless build:
-
-```sh
-pip uninstall -y opencv-python opencv-python-headless
-pip install "opencv-python-headless>=4.6,<5"
-```
-
-An install with `uv sync` (see below) does not need this step: the lock file leaves `opencv-python` out.
+The AnyBug detector runs on [Ultralytics](https://docs.ultralytics.com/). This package installs it as `ultralytics-opencv-headless`, the build that Ultralytics publishes for servers, so `pip` and `uv` both install the headless build of OpenCV and no display libraries are needed. Do not also install the `ultralytics` package in the same environment: it adds `opencv-python`, which writes to the same `cv2` folder.
 
 ## Installation (for developers)
 
@@ -319,6 +308,18 @@ ami worker register --project 1 --project 2
 # Or register for all accessible projects:
 ami worker register
 ```
+
+**Add the AnyBug pipelines to a worker that is already deployed:**
+
+A worker offers the pipelines listed in its `AMI_PIPELINES` setting, so a new pipeline is not offered until it is added there and registered.
+
+1. Update the code and run `uv sync`. This installs Ultralytics, which the AnyBug detector runs on.
+2. Add the pipeline slug to `AMI_PIPELINES` in `.env`, for example `anybug_mixed_v2_insect_orders_2025`. If `AMI_PIPELINES` is not set, the worker already offers every pipeline. The slugs are the keys of `PIPELINE_CHOICES` in `trapdata/api/pipelines.py`.
+3. Run `ami worker register`, with `--project` for each project that should see the pipeline. Antenna then lists it for this processing service.
+4. Restart the worker, and the API service if the deployment runs one.
+5. Check the worker log: the line "Checking for jobs for pipelines" must name the new slug.
+
+On first use the worker downloads the detector weights (about 20 MB) from the model store and checks their SHA-256. It needs no other network access: Ultralytics is forced offline and sends no usage reports. Use the AnyBug pipelines on captures that have no detections yet, because Antenna does not merge boxes from two detectors.
 
 **Run the worker:**
 
