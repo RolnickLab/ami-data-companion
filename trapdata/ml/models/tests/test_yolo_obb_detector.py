@@ -6,6 +6,7 @@ batch, boxes are clamped to the image, and boxes with no area are dropped. The
 model itself runs in trapdata/api/tests/test_anybug_mixed_v2_pipeline.py.
 """
 
+import io
 import json
 import os
 import subprocess
@@ -13,6 +14,7 @@ import sys
 from unittest.mock import MagicMock
 
 import numpy as np
+import PIL.Image
 import pytest
 import torch
 
@@ -146,6 +148,29 @@ def test_predict_batch_gives_each_image_the_same_letterbox_as_alone():
     assert results == [10, 20, 30]
 
 
+def test_pil_images_reach_ultralytics_as_stored_pixels():
+    """Ultralytics rotates a PIL image by its EXIF orientation tag, and the
+    classifiers crop the stored pixels. The detector converts PIL images to
+    arrays itself, so its boxes are in the same pixels as the crops."""
+    detector = _detector_without_weights()
+    detector.device = "cpu"
+    detector.model = MagicMock()
+    detector.model.predict.side_effect = lambda imgs, **kwargs: imgs
+
+    image = PIL.Image.new("RGB", (40, 20), color=(255, 0, 0))  # width 40, height 20
+    exif = PIL.Image.Exif()
+    exif[0x0112] = 6  # Orientation: rotate 90 degrees to display
+    buffer = io.BytesIO()
+    image.save(buffer, format="JPEG", exif=exif)
+    rotated_on_display = PIL.Image.open(buffer)
+
+    (given,) = detector.predict_batch([rotated_on_display])
+
+    assert isinstance(given, np.ndarray)
+    assert given.shape == (20, 40, 3)
+    assert given[0, 0].argmax() == 2  # red is last, so the array is BGR
+
+
 def test_yolo_loader_refuses_a_checkpoint_with_the_wrong_checksum(tmp_path):
     """Ultralytics unpickles checkpoints, which can run code, so a weights file
     must match its pinned SHA-256 before it is loaded."""
@@ -180,6 +205,18 @@ def test_desktop_app_does_not_offer_api_only_detectors(monkeypatch):
 _NETWORK_PROBE = """
 import json, pathlib, socket, traceback, urllib.request
 import requests
+import torch
+
+from trapdata.ml.models.localization import AnyBugObjectDetector_YOLO26s_Mixed_v2
+from trapdata.ml.utils import get_or_download_file, resolve_model_url
+
+# Our own weights are downloaded first, so the test also runs with an empty
+# model cache. This does not import Ultralytics.
+get_or_download_file(
+    resolve_model_url(AnyBugObjectDetector_YOLO26s_Mixed_v2.weights_path),
+    torch.hub.get_dir(),
+    prefix="models",
+)
 
 calls = []
 

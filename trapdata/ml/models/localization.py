@@ -4,6 +4,7 @@ import os
 import pathlib
 
 import numpy as np
+import PIL.Image
 import torch
 import torchvision
 import torchvision.models.detection.anchor_utils
@@ -423,6 +424,16 @@ def rgb_tensor_to_bgr_array(image: torch.Tensor) -> np.ndarray:
     return (image.permute(1, 2, 0).cpu().numpy() * 255).astype(np.uint8)[..., ::-1]
 
 
+def pil_image_to_bgr_array(image: PIL.Image.Image) -> np.ndarray:
+    """Convert a PIL image to an (H, W, C) BGR uint8 array, pixel for pixel.
+
+    The pixels are not rotated by the EXIF orientation tag. Ultralytics rotates
+    a PIL image by that tag but not an array, and the classifiers crop the
+    stored pixels, so the detector must see the same pixels as they do.
+    """
+    return np.asarray(image.convert("RGB"))[..., ::-1]
+
+
 def load_ultralytics_yolo(weights_path: str | pathlib.Path, expected_sha256: str):
     """Load an Ultralytics YOLO checkpoint with its SHA-256 checked and the
     online features of Ultralytics turned off. Return the ``YOLO`` model.
@@ -430,14 +441,10 @@ def load_ultralytics_yolo(weights_path: str | pathlib.Path, expected_sha256: str
     Ultralytics unpickles checkpoints, and unpickling can run code, so only a
     file that matches ``expected_sha256`` is loaded.
 
-    On import Ultralytics checks whether the host is online with a DNS lookup,
-    and on predict it sends usage events when its ``sync`` setting is on. It can
-    also install missing packages on its own. ``YOLO_OFFLINE`` skips the online
-    check, which also disables events and downloads, and ``YOLO_AUTOINSTALL``
-    stops package installs. Both are read once, on the first import, so they
-    are set before it. They are forced, not defaults: no environment setting
-    turns the online features back on. ``sync`` is turned off as well, in case
-    Ultralytics was imported earlier.
+    Ultralytics always runs offline here, because the service processes
+    partner data and must not contact third parties. ``YOLO_OFFLINE`` stops its
+    online check, usage events and downloads, and ``YOLO_AUTOINSTALL`` stops it
+    installing packages. Both are forced, and read on the first import.
     """
     digest = hashlib.sha256(pathlib.Path(weights_path).read_bytes()).hexdigest()
     if digest != expected_sha256:
@@ -446,16 +453,12 @@ def load_ultralytics_yolo(weights_path: str | pathlib.Path, expected_sha256: str
             "Delete the file so it is downloaded again."
         )
 
-    # The service processes partner data and must not contact third parties.
     os.environ["YOLO_OFFLINE"] = "true"
     os.environ["YOLO_AUTOINSTALL"] = "false"
     # Imported here, not at the top of the module, so the switches above are
     # set first and a service that offers no YOLO pipeline skips the import.
     from ultralytics import YOLO
-    from ultralytics.utils import SETTINGS
 
-    if SETTINGS.get("sync"):
-        SETTINGS.update({"sync": False})
     return YOLO(str(weights_path))
 
 
@@ -517,26 +520,27 @@ class YoloOBBObjectDetector(ObjectDetector):
 
         The batch is a list of PIL images (the API dataset), or a (B, C, H, W)
         tensor or list of (C, H, W) tensors in RGB [0, 1] (the Antenna worker's
-        dataset). Tensors are converted to BGR uint8 arrays, the input order
-        Ultralytics expects for numpy.
+        dataset). Both are converted to BGR uint8 arrays, so Ultralytics gets
+        the same pixels on both paths and does not rotate an image by its EXIF
+        orientation tag.
 
         Each image size goes to Ultralytics as a separate call. Ultralytics pads
         a batch of same-sized images to the smallest rectangle, but pads a batch
         of mixed sizes to a full square, which finds fewer objects. One call per
         size gives every image the result it would get on its own.
         """
-        if isinstance(batch, torch.Tensor) or (
-            isinstance(batch, list) and batch and isinstance(batch[0], torch.Tensor)
-        ):
-            imgs = [rgb_tensor_to_bgr_array(image) for image in batch]
-        else:
-            imgs = batch
+        imgs = [
+            (
+                rgb_tensor_to_bgr_array(image)
+                if isinstance(image, torch.Tensor)
+                else pil_image_to_bgr_array(image)
+            )
+            for image in batch
+        ]
 
-        indices_by_size: dict[tuple[int, ...], list[int]] = {}
+        indices_by_size: dict[tuple[int, int], list[int]] = {}
         for i, img in enumerate(imgs):
-            # numpy arrays have .shape (H, W, C); PIL images have .size (W, H).
-            size = img.shape[:2] if hasattr(img, "shape") else img.size
-            indices_by_size.setdefault(tuple(size), []).append(i)
+            indices_by_size.setdefault(img.shape[:2], []).append(i)
 
         results = [None] * len(imgs)
         for indices in indices_by_size.values():
