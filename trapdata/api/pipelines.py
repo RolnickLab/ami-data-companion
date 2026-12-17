@@ -206,7 +206,8 @@ def make_algorithm_config_response(
         task_type=algorithm.task_type,
         description=algorithm.description,
         category_map=category_map,
-        uri=resolve_model_url(algorithm.weights_path),
+        # A published model card says more than a link to the weights file.
+        uri=algorithm.model_card_url or resolve_model_url(algorithm.weights_path),
     )
 
 

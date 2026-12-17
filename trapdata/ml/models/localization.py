@@ -609,7 +609,8 @@ class AnyBugObjectDetector_YOLO26s_Mixed_v2(YoloOBBObjectDetector):
     The weights are a copy of trained_models/Anybug-Mixed-v2-0.pt from
     Digital-Naturalism-Laboratories/Mothbot_Process at commit 889da44
     (same SHA-256 as weights_sha256). They are licensed under AGPL-3.0, as the
-    checkpoint's own metadata states.
+    checkpoint's own metadata states. The model card, with the training data
+    and test results, is the Zenodo record in model_card_url.
     """
 
     name = "AnyBug Mixed v2.0 Detector"
@@ -619,11 +620,12 @@ class AnyBugObjectDetector_YOLO26s_Mixed_v2(YoloOBBObjectDetector):
     weights_path = "anybug/detection/Anybug-Mixed-v2-0.pt"
     weights_sha256 = "5e7926f081704dbdf19014bc4240e35e0bea1290c71f595fe4db39d1621db167"
     description = (
-        "Single-class 'creature' detector for any insect, from Digital "
-        "Naturalism Laboratories' Mothbot project (Anybug-Mixed-v2-0). "
-        "YOLO26s-OBB trained at imgsz=1600 on moth-sheet, sticky-card and "
-        "natural photos, Oct 2026."
+        "Finds every arthropod in a photo as one class, 'creature'. "
+        "Anybug-Mixed-v2-0 is a YOLO26s oriented-box model, trained at 1600 px "
+        "on light-trap sheets, sticky cards, trays and close-up nature photos "
+        "by Digital Naturalism Laboratories and collaborators."
     )
+    model_card_url = "https://doi.org/10.5281/zenodo.23929656"
     category_map = {0: "creature"}
     imgsz = 1600
     bbox_score_threshold = 0.25
