@@ -563,7 +563,8 @@ class YoloOBBObjectDetector(ObjectDetector):
         The classifiers read axis-aligned crops, so each rotated box becomes its
         axis-aligned envelope. A box with no area after clamping cannot be
         cropped, so it is dropped and logged. The confidence threshold is
-        already applied inside ``predict``.
+        already applied inside ``predict``. An image that reaches the limit on
+        detections per image is logged, because boxes may be missing from it.
         """
         if result.obb is None:
             raise TypeError(
@@ -573,6 +574,14 @@ class YoloOBBObjectDetector(ObjectDetector):
         corners_batch = result.obb.xyxyxyxy.cpu().numpy()  # (N, 4, 2)
         scores = result.obb.conf.cpu().numpy()  # (N,)
         image_shape = result.orig_shape  # (height, width)
+        if len(scores) >= self.box_detections_per_img:
+            # Ultralytics keeps the highest-scoring boxes and does not report
+            # how many it dropped, so the log can only say the limit was reached.
+            logger.warning(
+                f"{self.name} reached the limit of {self.box_detections_per_img} "
+                f"detections on an image of {image_shape}; boxes with lower "
+                "scores may have been dropped"
+            )
         detections = []
         for corners, score in zip(corners_batch, scores):
             x1, y1, x2, y2 = obb_corners_to_xyxy(corners, image_shape=image_shape)

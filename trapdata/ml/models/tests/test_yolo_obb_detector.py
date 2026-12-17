@@ -108,6 +108,28 @@ def test_post_process_clamps_boxes_to_the_image_and_drops_empty_ones(corners, ex
     assert [(d.x1, d.y1, d.x2, d.y2) for d in dets] == expected
 
 
+def test_an_image_that_reaches_the_detection_limit_is_logged(monkeypatch):
+    """A crowded image can hold more animals than the limit on detections per
+    image. Ultralytics drops the rest without a count, so the detector warns
+    when an image reaches the limit, and stays silent below it."""
+    from trapdata.ml.models import localization
+
+    fake_logger = MagicMock()
+    monkeypatch.setattr(localization, "logger", fake_logger)
+    detector = _detector_without_weights()
+    monkeypatch.setattr(detector, "box_detections_per_img", 3, raising=False)
+    box = np.array([[10, 10], [20, 10], [20, 20], [10, 20]], dtype=np.float32)
+
+    below_limit = _ultralytics_result([box] * 2, [0.9] * 2, (100, 100))
+    assert len(detector.post_process_single(below_limit)) == 2
+    fake_logger.warning.assert_not_called()
+
+    at_limit = _ultralytics_result([box] * 3, [0.9] * 3, (100, 100))
+    assert len(detector.post_process_single(at_limit)) == 3
+    fake_logger.warning.assert_called_once()
+    assert "limit of 3" in fake_logger.warning.call_args.args[0]
+
+
 def test_tensors_are_given_to_ultralytics_in_bgr_order():
     """Ultralytics does not reorder numpy input and expects BGR."""
     rgb = torch.zeros((3, 4, 5))
