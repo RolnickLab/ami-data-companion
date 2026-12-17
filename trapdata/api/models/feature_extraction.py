@@ -12,7 +12,7 @@ from ..schemas import (
     EmbeddingResponse,
     SourceImage,
 )
-from .base import APIInferenceBaseClass
+from .base import APIInferenceBaseClass, crop_detections
 
 
 def attach_embedding(
@@ -89,18 +89,60 @@ class APIFeatureExtractor(APIInferenceBaseClass):
         self.results = self.detections
 
     def embed(
-        self, detections: typing.Iterable[DetectionResponse]
+        self,
+        detections: typing.Iterable[DetectionResponse],
+        image_tensors: dict[str, torch.Tensor] | None = None,
     ) -> list[DetectionResponse]:
-        """Attach an embedding to each of these detections, in place, and return them."""
+        """Attach an embedding to each of these detections, in place, and return them.
+
+        With ``image_tensors``, as on the Antenna worker, the crops are cut from
+        images already in memory and encoded ``batch_size`` at a time, so a large
+        image batch never puts every crop through the encoder, or on the GPU, at
+        once. A detection whose box has no area gets no vector. Without them, as on
+        the /process path, the crops are read by URL through this extractor's own
+        dataset.
+        """
         self.detections = list(detections)
         self.results = []
         if not self.detections:
             return self.detections
+        if image_tensors is not None:
+            try:
+                self._embed_in_memory(image_tensors=image_tensors)
+                return list(self.detections)
+            finally:
+                # An extractor loaded for a whole job must not keep a batch alive.
+                self.detections = []
+                self.results = []
         self.dataset = self.get_dataset()
         self.dataloader = self.get_dataloader()
         self.run()
         logger.info(f"{self.name} embedded {len(self.detections)} detections")
         return self.detections
+
+    @torch.no_grad()
+    def _embed_in_memory(self, image_tensors: dict[str, torch.Tensor]) -> None:
+        algorithm = AlgorithmReference(name=self.name, key=self.get_key())
+        transforms = self.get_transforms()
+        crops, valid_indices = crop_detections(
+            detections=self.detections,
+            image_tensors=image_tensors,
+            algorithm_key=self.get_key(),
+        )
+        for start in range(0, len(crops), self.batch_size):
+            chunk = torch.stack(
+                [transforms(crop) for crop in crops[start : start + self.batch_size]]
+            )
+            vectors = self.post_process_batch(self.predict_batch(chunk))
+            for idx, features in zip(
+                valid_indices[start : start + self.batch_size], vectors, strict=True
+            ):
+                attach_embedding(
+                    self.detections[idx],
+                    features,
+                    algorithm,
+                    self.embedding_dimensions,
+                )
 
 
 class APIBioCLIP25FeatureExtractor(APIFeatureExtractor, BioCLIP25FeatureExtractor):

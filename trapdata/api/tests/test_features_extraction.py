@@ -9,8 +9,8 @@ from unittest import TestCase
 import timm
 import torch
 
-from trapdata.api.api import PIPELINE_CHOICES
 from trapdata.api.models.classification import APIMothClassifier
+from trapdata.api.pipelines import PIPELINE_CHOICES
 from trapdata.ml.models.classification import Resnet50TimmClassifier
 from trapdata.settings import Settings
 
@@ -146,7 +146,9 @@ class TestFeatureExtractionMechanics(TestCase):
         features simply being switched off.
         """
         supported = {
-            key for key, cls in PIPELINE_CHOICES.items() if cls.supports_features()
+            slug
+            for slug, pipeline_definition in PIPELINE_CHOICES.items()
+            if pipeline_definition.terminal_algorithm.supports_features()
         }
         self.assertEqual(
             supported,
@@ -155,6 +157,12 @@ class TestFeatureExtractionMechanics(TestCase):
                 "panama_moths_2024",
                 "quebec_vermont_moths_2023",
                 "uk_denmark_moths_2023",
+                "insect_orders_2025_global_moths_2024",
+                "anybug_mixed_v2_global_moths_2024",
+                "anybug_mixed_v2_quebec_vermont_moths_2023",
+                "anybug_mixed_v2_uk_denmark_moths_2023",
             },
         )
-        self.assertFalse(PIPELINE_CHOICES["moth_binary"].supports_features())
+        self.assertFalse(
+            PIPELINE_CHOICES["moth_binary"].terminal_algorithm.supports_features()
+        )

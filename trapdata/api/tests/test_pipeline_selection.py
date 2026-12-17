@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
 import trapdata.api.api as api
+import trapdata.api.pipelines as pipelines
 from trapdata.api.schemas import PipelineConfigResponse
 from trapdata.settings import Settings
 
@@ -27,7 +28,7 @@ def offered(monkeypatch):
     """Set AMI_PIPELINES for the running service, as the environment would."""
 
     def set_pipelines(value: str):
-        monkeypatch.setattr(api.settings, "pipelines", value)
+        monkeypatch.setattr(pipelines.settings, "pipelines", value)
 
     return set_pipelines
 
@@ -41,26 +42,26 @@ def test_setting_is_read_from_the_environment(monkeypatch):
 def test_no_selection_offers_every_pipeline(offered):
     offered("")
 
-    assert api.select_pipelines() == api.PIPELINE_CHOICES
+    assert pipelines.select_pipelines() == pipelines.PIPELINE_CHOICES
 
 
 def test_setting_selects_pipelines_in_the_order_given(offered):
     offered(" global_moths_2024, moth_binary ,")
 
-    assert list(api.select_pipelines()) == ["global_moths_2024", "moth_binary"]
+    assert list(pipelines.select_pipelines()) == ["global_moths_2024", "moth_binary"]
 
 
 def test_explicit_list_takes_precedence_over_the_setting(offered):
     offered("global_moths_2024")
 
-    assert list(api.select_pipelines(["moth_binary"])) == ["moth_binary"]
+    assert list(pipelines.select_pipelines(["moth_binary"])) == ["moth_binary"]
 
 
 def test_unknown_pipeline_is_rejected_with_the_valid_names(offered):
     offered("moth_binary,global_moth_2024")
 
     with pytest.raises(ValueError, match="global_moth_2024") as excinfo:
-        api.select_pipelines()
+        pipelines.select_pipelines()
 
     assert "global_moths_2024" in str(excinfo.value)
 
@@ -72,14 +73,16 @@ def test_service_info_loads_only_the_selected_pipelines(offered, monkeypatch):
     """
     described = []
 
-    def fake_pipeline_config(Classifier, slug, **kwargs):
+    def fake_pipeline_config(pipeline_definition, slug, **kwargs):
         described.append(slug)
         return PipelineConfigResponse(name=slug, slug=slug, version=1)
 
-    monkeypatch.setattr(api, "make_pipeline_config_response", fake_pipeline_config)
+    monkeypatch.setattr(
+        pipelines, "make_pipeline_config_response", fake_pipeline_config
+    )
     offered("moth_binary")
 
-    info = api.initialize_service_info(
+    info = pipelines.initialize_service_info(
         classifier_embeddings=False, embedding_extractor=None
     )
 
@@ -94,12 +97,21 @@ def test_request_for_a_pipeline_not_offered_is_rejected_before_loading_models():
     """
     result = run_in_fresh_interpreter(
         "moth_binary",
+        "import dataclasses\n"
         "import json\n"
         "from fastapi.testclient import TestClient\n"
         "import trapdata.api.api as api\n"
-        "def refuse(*args, **kwargs):\n"
-        "    raise AssertionError('a model was loaded for a pipeline not offered')\n"
-        "api.APIMothDetector = refuse\n"
+        "import trapdata.api.pipelines as pipelines\n"
+        "from trapdata.api.models.localization import APIMothDetector\n"
+        "from trapdata.ml.pipeline_definition import PipelineStage\n"
+        "class RefusingDetector(APIMothDetector):\n"
+        "    def __init__(self, *args, **kwargs):\n"
+        "        raise AssertionError('a model was loaded for a pipeline not offered')\n"
+        "for slug, definition in pipelines.PIPELINE_CHOICES.items():\n"
+        "    pipelines.PIPELINE_CHOICES[slug] = dataclasses.replace(\n"
+        "        definition,\n"
+        "        stages=(PipelineStage(RefusingDetector), *definition.stages[1:]),\n"
+        "    )\n"
         "response = TestClient(api.app).post(\n"
         "    '/process',\n"
         "    json={'pipeline': 'quebec_vermont_moths_2023', 'source_images': []},\n"
@@ -123,7 +135,7 @@ def test_registration_follows_the_settings_it_is_given(monkeypatch):
     described = []
     registered = []
 
-    def fake_pipeline_config(Classifier, slug, **kwargs):
+    def fake_pipeline_config(pipeline_definition, slug, **kwargs):
         described.append(slug)
         return PipelineConfigResponse(name=slug, slug=slug, version=1)
 
@@ -131,7 +143,9 @@ def test_registration_follows_the_settings_it_is_given(monkeypatch):
         registered.append([config.slug for config in kwargs["pipeline_configs"]])
         return True, "registered"
 
-    monkeypatch.setattr(api, "make_pipeline_config_response", fake_pipeline_config)
+    monkeypatch.setattr(
+        pipelines, "make_pipeline_config_response", fake_pipeline_config
+    )
     monkeypatch.setattr(registration, "register_pipelines_for_project", fake_register)
     settings = Settings(
         _env_file=None, antenna_api_auth_token="token", pipelines="moth_binary"
@@ -236,8 +250,8 @@ def test_api_docs_list_only_the_offered_pipelines():
 
 def test_invalid_setting_keeps_imports_working_but_stops_the_server():
     """
-    Every ami command imports the API module, so a typo in AMI_PIPELINES must not
-    break the import, while the API server must still refuse to start.
+    A typo in AMI_PIPELINES must not break importing the API module, while the API
+    server must still refuse to start.
     """
     result = run_in_fresh_interpreter(
         "moth_binary,not_a_pipeline",

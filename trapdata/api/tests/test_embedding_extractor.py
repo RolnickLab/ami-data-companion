@@ -1,7 +1,7 @@
 """BioCLIP embeddings for every detection.
 
 Tracking compares vectors from one feature extractor across captures, so every
-detection needs one, whatever the moth/non-moth filter made of it, and none may gain a
+detection needs one, whatever a filter made of it, and none may gain a
 classification from it.
 
 The BioCLIP backbone is replaced by a small deterministic encoder, so these tests never
@@ -9,7 +9,6 @@ download it. The detector and classifiers are real, as in the other API tests.
 """
 
 import pathlib
-from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -18,14 +17,8 @@ import torch
 import torchvision
 from fastapi.testclient import TestClient
 
-from trapdata.api import api
-from trapdata.api.api import (
-    PipelineChoice,
-    PipelineRequest,
-    PipelineResponse,
-    app,
-    make_pipeline_config_response,
-)
+from trapdata.api import pipelines, settings
+from trapdata.api.api import PipelineChoice, PipelineRequest, PipelineResponse, app
 from trapdata.api.models.feature_extraction import APIBioCLIP25FeatureExtractor
 from trapdata.api.schemas import SourceImageRequest
 from trapdata.api.tests.image_server import StaticFileTestServer
@@ -102,9 +95,9 @@ class TestEmbeddingExtractorInAClassifierPipeline(_APITestCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        with patch.object(api.settings, "embedding_extractor", "none"):
+        with patch.object(settings, "embedding_extractor", "none"):
             cls.off = cls._run()
-        with patch.object(api.settings, "embedding_extractor", EXTRACTOR_KEY):
+        with patch.object(settings, "embedding_extractor", EXTRACTOR_KEY):
             cls.on = cls._run()
 
     @classmethod
@@ -150,13 +143,20 @@ class TestEmbeddingExtractorInAClassifierPipeline(_APITestCase):
 
 
 def test_the_extractor_is_advertised_only_by_a_path_that_runs_it():
-    Classifier = api.select_pipelines(["moth_binary"])["moth_binary"]
+    pipeline_definition = pipelines.PIPELINE_CHOICES["moth_binary"]
 
-    keys = [a.key for a in make_pipeline_config_response(Classifier, "x").algorithms]
+    keys = [
+        a.key
+        for a in pipelines.make_pipeline_config_response(
+            pipeline_definition=pipeline_definition, slug="x"
+        ).algorithms
+    ]
     assert EXTRACTOR_KEY not in keys
 
-    algorithms = make_pipeline_config_response(
-        Classifier, "x", embedding_extractor=APIBioCLIP25FeatureExtractor
+    algorithms = pipelines.make_pipeline_config_response(
+        pipeline_definition=pipeline_definition,
+        slug="x",
+        embedding_extractor=APIBioCLIP25FeatureExtractor,
     ).algorithms
     extractor = [a for a in algorithms if a.key == EXTRACTOR_KEY]
     assert len(extractor) == 1
@@ -167,10 +167,11 @@ def test_the_extractor_is_advertised_only_by_a_path_that_runs_it():
 
 def test_the_setting_picks_the_extractor():
     assert (
-        api.resolve_embedding_extractor(EXTRACTOR_KEY) is APIBioCLIP25FeatureExtractor
+        pipelines.resolve_embedding_extractor(EXTRACTOR_KEY)
+        is APIBioCLIP25FeatureExtractor
     )
     for off in ("none", "None", ""):
-        assert api.resolve_embedding_extractor(off) is None
+        assert pipelines.resolve_embedding_extractor(off) is None
 
 
 def test_the_api_runs_bioclip_by_default():
@@ -180,7 +181,7 @@ def test_the_api_runs_bioclip_by_default():
 
 def test_invalid_setting_is_rejected():
     with pytest.raises(ValueError, match=EXTRACTOR_KEY):
-        api.resolve_embedding_extractor("not_an_extractor")
+        pipelines.resolve_embedding_extractor("not_an_extractor")
 
 
 def test_backbone_is_loaded_once_per_device(monkeypatch):
@@ -213,7 +214,7 @@ def test_backbone_with_the_wrong_dimension_is_rejected(monkeypatch):
 
 
 def _register_worker_pipelines(
-    monkeypatch, pipelines: str, include_features: bool, embedding_extractor="none"
+    monkeypatch, pipeline_slugs: str, include_features: bool, embedding_extractor="none"
 ):
     from trapdata.antenna import registration
 
@@ -223,14 +224,17 @@ def _register_worker_pipelines(
         "register_pipelines_for_project",
         lambda **kwargs: registered.extend(kwargs["pipeline_configs"]) or (True, ""),
     )
-    worker_settings = SimpleNamespace(
+    worker_settings = Settings(
+        _env_file=None,
         antenna_api_base_url="http://antenna.test/api/v2",
         antenna_api_auth_token="token",
-        pipelines=pipelines,
+        pipelines=pipeline_slugs,
         include_features=include_features,
         embedding_extractor=embedding_extractor,
     )
-    registration.register_pipelines([1], "test service", worker_settings)
+    registration.register_pipelines(
+        project_ids=[1], service_name="test service", settings=worker_settings
+    )
     return registered
 
 
@@ -242,8 +246,13 @@ def test_worker_registration_follows_the_worker_extractor_setting(
 ):
     """The worker runs the extractor its own settings name (see test_worker.py), so
     it registers exactly that one; the API's settings play no part."""
-    monkeypatch.setattr(api.settings, "embedding_extractor", "none")
-    registered = _register_worker_pipelines(monkeypatch, "moth_binary", False, setting)
+    monkeypatch.setattr(settings, "embedding_extractor", "none")
+    registered = _register_worker_pipelines(
+        monkeypatch,
+        pipeline_slugs="moth_binary",
+        include_features=False,
+        embedding_extractor=setting,
+    )
 
     assert [p.slug for p in registered] == ["moth_binary"]
     extractors = [a for p in registered for a in p.algorithms if a.key == EXTRACTOR_KEY]
@@ -259,11 +268,17 @@ def test_worker_registration_declares_the_classifier_vectors_it_sends(
     """The worker sends the classifier's vectors exactly when AMI_INCLUDE_FEATURES is
     on (see test_worker.py), so its registration declares a length exactly then."""
     (pipeline,) = _register_worker_pipelines(
-        monkeypatch, "global_moths_2024", include_features
+        monkeypatch,
+        pipeline_slugs="global_moths_2024",
+        include_features=include_features,
     )
-    by_task = {a.task_type: a.embedding_dimensions for a in pipeline.algorithms}
-    assert by_task["classification"] == declared
-    assert by_task["localization"] is None
+    terminal_algorithm = pipelines.PIPELINE_CHOICES[
+        "global_moths_2024"
+    ].terminal_algorithm
+    declared_by_key = {a.key: a.embedding_dimensions for a in pipeline.algorithms}
+    assert declared_by_key.pop(terminal_algorithm.get_key()) == declared
+    # The detector and the moth/non-moth filter send no vectors.
+    assert set(declared_by_key.values()) == {None}
 
 
 @pytest.mark.parametrize(
@@ -274,11 +289,14 @@ def test_a_classifier_declares_its_vector_length_only_when_it_sends_vectors(
 ):
     """Declared means always sent: Antenna re-sends captures whose detections lack a
     vector from an algorithm that declares a length, so none is declared when off."""
-    Classifier = api.select_pipelines(["global_moths_2024"])["global_moths_2024"]
-    algorithms = make_pipeline_config_response(
-        Classifier, "x", classifier_embeddings=classifier_embeddings
+    pipeline_definition = pipelines.PIPELINE_CHOICES["global_moths_2024"]
+    algorithms = pipelines.make_pipeline_config_response(
+        pipeline_definition=pipeline_definition,
+        slug="x",
+        classifier_embeddings=classifier_embeddings,
     ).algorithms
-    declared_by_name = {a.name: a.embedding_dimensions for a in algorithms}
-    assert declared_by_name[Classifier.name] == declared
-    localizers = [a for a in algorithms if a.task_type == "localization"]
-    assert [a.embedding_dimensions for a in localizers] == [None]
+    declared_by_key = {a.key: a.embedding_dimensions for a in algorithms}
+    terminal_key = pipeline_definition.terminal_algorithm.get_key()
+    assert declared_by_key.pop(terminal_key) == declared
+    # Only the terminal classifier sends vectors; the detector and filter do not.
+    assert set(declared_by_key.values()) == {None}

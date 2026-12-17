@@ -78,7 +78,7 @@ class Settings(BaseSettings):
 
     # Feature vectors (embeddings) for the API and the Antenna worker. They are set
     # here, not per request, so that /info and every response agree. See
-    # trapdata/api/api.py:resolve_embedding_extractor.
+    # trapdata/api/pipelines.py:resolve_embedding_extractor.
     include_features: bool = False
     # Key of the feature extractor that the API and the Antenna worker run on every
     # detection in every pipeline, or "none". It is separate from feature_extractor
@@ -86,7 +86,7 @@ class Settings(BaseSettings):
     embedding_extractor: str = "bioclip_2_5_embeddings"
 
     # Pipelines to offer, as a comma-separated list of slugs from PIPELINE_CHOICES in
-    # trapdata/api/api.py. The API server, the Antenna worker and pipeline registration
+    # trapdata/api/pipelines.py. The API server, the Antenna worker and pipeline registration
     # load models only for these pipelines. Empty means every pipeline.
     pipelines: str = ""
 

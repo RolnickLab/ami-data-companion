@@ -28,8 +28,13 @@ from ..schemas import (
     DetectionResponse,
     SourceImage,
 )
-from .base import APIInferenceBaseClass
+from .base import APIInferenceBaseClass, crop_detections
 from .feature_extraction import attach_embedding
+
+# Most crops a classifier transforms, stacks and classifies at once in
+# classify(). A detector can return hundreds of boxes per image, and stacking
+# every crop of a batch of images into one tensor can exhaust memory.
+CROP_CHUNK_SIZE = 256
 
 
 class APIMothClassifier(
@@ -100,10 +105,9 @@ class APIMothClassifier(
     def predict_batch(self, batch: torch.Tensor) -> torch.Tensor:
         """Return the batch logits, stashing features for ``post_process_batch``.
 
-        The base class ``run()`` calls these two in sequence on one batch, which
-        is what lets the features be handed over on the instance. ``no_grad`` is
-        declared here rather than left to the caller, since the worker drives
-        these two methods directly.
+        The base class ``run()`` and ``classify()`` call these two in sequence on
+        one batch, which is what lets the features be handed over on the
+        instance. ``no_grad`` is declared here rather than left to the caller.
         """
         batch_input = batch.to(self.device, non_blocking=True)
         if self.produces_embeddings:
@@ -198,9 +202,12 @@ class APIMothClassifier(
     def update_classification(
         self, detection: DetectionResponse, new_classification: ClassificationResponse
     ) -> None:
-        # Remove all existing classifications from this algorithm
+        # Replace an earlier label from this algorithm, matched by key rather than
+        # by display name, because a pipeline keeps algorithm keys unique but not
+        # names. Labels from the other pipeline stages stay on the detection.
+        new_algorithm_key = new_classification.algorithm.key
         detection.classifications = [
-            c for c in detection.classifications if c.algorithm.name != self.name
+            c for c in detection.classifications if c.algorithm.key != new_algorithm_key
         ]
         # Add the new classification for this algorithm
         detection.classifications.append(new_classification)
@@ -277,19 +284,31 @@ class APIMothClassifier(
         )
 
     def embed(
-        self, detections: typing.Iterable[DetectionResponse]
+        self,
+        detections: typing.Iterable[DetectionResponse],
+        image_tensors: dict[str, torch.Tensor] | None = None,
     ) -> list[DetectionResponse]:
         """Attach an embedding, and no classification, to each of these detections.
 
-        Reuses the loaded model and batches the crops the same way ``run()`` does.
-        Like ``reset()``, it replaces ``detections`` and ``results``, so read the
-        results of an earlier ``run()`` before calling it.
+        It is for detections that an earlier filter rejected, which keep that
+        filter's label and gain a vector from the same model as the detections
+        this classifier labelled. With ``image_tensors``, as on the Antenna worker,
+        the crops are cut from images already in memory, as ``classify()`` does,
+        and a detection whose box has no area gets no vector. Without them, as on
+        the /process path, the crops are read by URL, as ``run()`` does. Like
+        ``reset()``, the URL mode replaces ``detections`` and ``results``, so read
+        the results of an earlier ``run()`` before calling it.
         """
         if not self.produces_embeddings:
             raise ValueError(
                 f"{self.__class__.__name__} was not asked for embeddings or cannot "
                 "produce them; check produces_embeddings before calling embed()."
             )
+        if image_tensors is not None:
+            with self.embedding_only():
+                return self.classify(
+                    detections=list(detections), image_tensors=image_tensors
+                )
         self.reset(detections)
         self.dataset = self.get_dataset()
         self.dataloader = self.get_dataloader()
@@ -302,7 +321,7 @@ class APIMothClassifier(
         """Within this block, batches yield embeddings and no classifications.
 
         ``post_process_batch`` then skips the class scores and ``save_results``
-        attaches embeddings only. The worker drives those methods directly.
+        and ``classify()`` attach embeddings only.
         """
         self._embedding_only = True
         try:
@@ -310,7 +329,83 @@ class APIMothClassifier(
         finally:
             self._embedding_only = False
 
+    # These classes are combined with the ML-layer classes by multiple
+    # inheritance, so a method name here must not be one the ML-layer classes
+    # define (run, reset, predict_batch, save_results) unless it is meant to
+    # replace that behaviour, as run() and predict_batch() do. run() reads images through the
+    # algorithm's own dataset; classify() takes images already in memory.
+    @torch.no_grad()
+    def classify(
+        self,
+        detections: list[DetectionResponse],
+        image_tensors: dict[str, torch.Tensor],
+    ) -> list[DetectionResponse]:
+        """Classify detections by cropping images already decoded in memory. The
+        Antenna worker uses this mode.
+
+        ``image_tensors`` maps each source image id to a CHW float tensor with
+        values from 0 to 1. Each label is attached to its detection in place. A
+        detection whose box has zero width or height in pixels cannot be cropped;
+        it is logged and left out of the returned list, so it is not returned as a
+        bare box. Crops are transformed and classified ``CROP_CHUNK_SIZE`` at a
+        time, so the memory for transformed crops does not grow with the number of
+        detections.
+        Returns the detections it classified. The per-call state on the
+        classifier is cleared when the call ends, also when it raises, so a
+        classifier loaded for a whole job does not keep a batch alive. Callers
+        use the return value and do not read ``results`` afterwards.
+
+        Example, with ``detections`` from a detector's ``detect`` call::
+
+            classifier = MothClassifierBinary(source_images=[], detections=[])
+            detections = classifier.classify(
+                detections=detections, image_tensors={"night1": image}
+            )
+            detections[0].classifications[-1].classification  # "moth"
+        """
+        self.reset(detections)
+        try:
+            transforms = self.get_transforms()
+
+            crops, valid_indices = crop_detections(
+                detections=self.detections,
+                image_tensors=image_tensors,
+                algorithm_key=self.get_key(),
+            )
+
+            for start in range(0, len(crops), CROP_CHUNK_SIZE):
+                chunk = torch.stack(
+                    [
+                        transforms(crop)
+                        for crop in crops[start : start + CROP_CHUNK_SIZE]
+                    ]
+                )
+                predictions_batch = self.post_process_batch(self.predict_batch(chunk))
+                for idx, predictions in zip(
+                    valid_indices[start : start + CROP_CHUNK_SIZE], predictions_batch
+                ):
+                    image_id = self.detections[idx].source_image_id
+                    if self._embedding_only:
+                        self.update_detection_embedding(
+                            image_id=image_id,
+                            detection_idx=idx,
+                            predictions=predictions,
+                        )
+                    else:
+                        self.update_detection_classification(
+                            seconds_per_item=0,
+                            image_id=image_id,
+                            detection_idx=idx,
+                            predictions=predictions,
+                        )
+
+            return [self.detections[idx] for idx in valid_indices]
+        finally:
+            self.reset([])
+
     def run(self) -> list[DetectionResponse]:
+        """Classify the detections, reading each crop's image by URL through this
+        classifier's own dataset. The /process path uses this mode."""
         logger.info(
             f"Starting {self.__class__.__name__} run with {len(self.results)} "
             "detections"

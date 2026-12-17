@@ -15,17 +15,14 @@ from unittest.mock import patch
 import torch
 from fastapi.testclient import TestClient
 
-from trapdata.api import api
-from trapdata.api.api import (
+from trapdata.api import settings
+from trapdata.api.api import PipelineChoice, PipelineRequest, PipelineResponse, app
+from trapdata.api.models.classification import MothClassifierBinary
+from trapdata.api.pipelines import (
     PIPELINE_CHOICES,
-    PipelineChoice,
-    PipelineRequest,
-    PipelineResponse,
-    app,
     make_pipeline_config_response,
     select_pipelines,
 )
-from trapdata.api.models.classification import MothClassifierBinary
 from trapdata.api.schemas import (
     AlgorithmReference,
     BoundingBox,
@@ -64,9 +61,9 @@ class TestFeaturesForAllDetectionsAPI(TestCase):
     def setUpClass(cls):
         cls.file_server = StaticFileTestServer(pathlib.Path(TEST_IMAGES_BASE_PATH))
         cls.client = TestClient(app)
-        cls.species_key = PIPELINE_CHOICES[TEST_PIPELINE].get_key()
+        cls.species_key = PIPELINE_CHOICES[TEST_PIPELINE].terminal_algorithm.get_key()
         cls.off = cls._run()
-        with patch.object(api.settings, "include_features", True):
+        with patch.object(settings, "include_features", True):
             cls.on = cls._run()
 
     @classmethod
@@ -154,9 +151,11 @@ class TestFeaturesForAllDetectionsAPI(TestCase):
 
     def test_vector_algorithm_is_advertised_for_the_pipeline(self):
         """Antenna rejects results naming an algorithm the pipeline did not advertise."""
-        pipeline = select_pipelines([TEST_PIPELINE])[TEST_PIPELINE]
+        pipeline_definition = select_pipelines([TEST_PIPELINE])[TEST_PIPELINE]
         config = make_pipeline_config_response(
-            pipeline, TEST_PIPELINE, classifier_embeddings=True
+            pipeline_definition=pipeline_definition,
+            slug=TEST_PIPELINE,
+            classifier_embeddings=True,
         )
         advertised = {algorithm.key for algorithm in config.algorithms}
         used = {e.algorithm.key for d in self.on.detections for e in d.embeddings}

@@ -25,8 +25,8 @@ from trapdata.antenna.schemas import (
 from trapdata.antenna.tests import antenna_api_server
 from trapdata.antenna.tests.antenna_api_server import app as antenna_app
 from trapdata.antenna.worker import _process_job
-from trapdata.api.api import PIPELINE_CHOICES
 from trapdata.api.models.classification import MothClassifierBinary
+from trapdata.api.pipelines import PIPELINE_CHOICES
 from trapdata.api.schemas import PipelineResultsResponse
 from trapdata.api.tests.image_server import StaticFileTestServer
 from trapdata.api.tests.test_embedding_extractor import EXTRACTOR_KEY, fake_backbone
@@ -294,7 +294,9 @@ class TestProcessJobIntegration(TestCase):
         """With both vector settings on, every crop, rejected ones included, gets one
         vector from each algorithm that the worker's registration declares, of the
         declared length, and no other vector."""
-        settings = self._make_settings(True, EXTRACTOR_KEY)
+        settings = self._make_settings(
+            include_features=True, embedding_extractor=EXTRACTOR_KEY
+        )
         settings.pipelines = "quebec_vermont_moths_2023"
         registered = []
         with (
@@ -306,7 +308,9 @@ class TestProcessJobIntegration(TestCase):
                 lambda **kw: registered.extend(kw["pipeline_configs"]) or (True, ""),
             ),
         ):
-            registration.register_pipelines([1], "test service", settings)
+            registration.register_pipelines(
+                project_ids=[1], service_name="test service", settings=settings
+            )
             detections = self._process_frame_with_rejected_crops(112, settings)
 
         (pipeline,) = registered
@@ -315,7 +319,9 @@ class TestProcessJobIntegration(TestCase):
             for a in pipeline.algorithms
             if a.embedding_dimensions is not None
         }
-        species_key = PIPELINE_CHOICES["quebec_vermont_moths_2023"].get_key()
+        species_key = PIPELINE_CHOICES[
+            "quebec_vermont_moths_2023"
+        ].terminal_algorithm.get_key()
         self.assertEqual(set(declared), {species_key, EXTRACTOR_KEY})
         self.assertTrue(
             any(not any(c.terminal for c in d.classifications) for d in detections),
@@ -328,7 +334,9 @@ class TestProcessJobIntegration(TestCase):
     def test_include_features_reaches_rejected_crops(self):
         """Every crop gets one species-classifier vector; rejected crops keep only
         the filter's non-terminal label."""
-        species_key = PIPELINE_CHOICES["quebec_vermont_moths_2023"].get_key()
+        species_key = PIPELINE_CHOICES[
+            "quebec_vermont_moths_2023"
+        ].terminal_algorithm.get_key()
         detections = self._process_frame_with_rejected_crops(
             110, self._make_settings(include_features=True)
         )

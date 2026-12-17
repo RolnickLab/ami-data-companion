@@ -34,6 +34,8 @@ Optionally test the installation with the following command
 ami test pipeline
 ```
 
+The AnyBug detector runs on [Ultralytics](https://docs.ultralytics.com/). This package installs it as `ultralytics-opencv-headless`, the build that Ultralytics publishes for servers, so `pip` and `uv` both install the headless build of OpenCV and no display libraries are needed. Do not also install the `ultralytics` package in the same environment: it adds `opencv-python`, which writes to the same `cv2` folder.
+
 ## Installation (for developers)
 
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/) then clone and sync:
@@ -229,7 +231,7 @@ ami api
 
 View the interactive API docs at http://localhost:2000/
 
-By default the API offers every pipeline and loads the models for all of them when it starts. To offer only some pipelines, and load only their models, list their slugs in `AMI_PIPELINES`, separated by commas. The slugs are the keys of `PIPELINE_CHOICES` in `trapdata/api/api.py`. The interactive API docs list only these pipelines, a request for any other pipeline is rejected, and an unknown slug stops the server at startup.
+By default the API offers every pipeline and loads the models for all of them when it starts. To offer only some pipelines, and load only their models, list their slugs in `AMI_PIPELINES`, separated by commas. The slugs are the keys of `PIPELINE_CHOICES` in `trapdata/api/pipelines.py`. The interactive API docs list only these pipelines, a request for any other pipeline is rejected, and an unknown slug stops the server at startup.
 
 ```sh
 AMI_PIPELINES=moth_binary,global_moths_2024 ami api
@@ -237,12 +239,48 @@ AMI_PIPELINES=moth_binary,global_moths_2024 ami api
 
 The Antenna worker and `ami worker register` read the same setting.
 
-Two settings add feature vectors (embeddings) to every detection, including the crops the moth/non-moth filter rejected. They are deployment settings, not request options, so `/info` and every response agree:
+Two settings add feature vectors (embeddings) to every detection, including the detections a filter rejected, such as the moth/non-moth filter or the insect order filter. They are deployment settings, not request options, so `/info` and every response agree:
 
 - `AMI_EMBEDDING_EXTRACTOR` names a feature extractor that the API and the Antenna worker run on every detection in every pipeline. The default is `bioclip_2_5_embeddings`, which loads the BioCLIP 2.5 ViT-H/14 backbone from the Hugging Face Hub on the first request or the first batch (several GB of weights and GPU memory). Set it to `none` to turn it off.
-- `AMI_INCLUDE_FEATURES=true` attaches the species classifier's own 2048-dim backbone vector to every detection, in the API and in the worker. It is off by default.
+- `AMI_INCLUDE_FEATURES=true` attaches the terminal classifier's own 2048-dim backbone vector to every detection, in the API and in the worker. Only classifiers built on `Resnet50TimmClassifier`, such as the global moth classifier, have one. It is off by default.
 
 An algorithm lists `embedding_dimensions` in `/info` only when it sends a vector for every detection.
+
+## Defining pipelines
+
+A pipeline is a list of steps, called pipeline stages, that the API server and the Antenna worker run on each image. Each pipeline stage runs one algorithm, which is one model. The pipelines on offer are the entries of `PIPELINE_CHOICES` in `trapdata/api/pipelines.py`, keyed by slug.
+
+A pipeline has three kinds of pipeline stage, in this order:
+
+1. The detector, which finds the insects in each image. Every pipeline has exactly one, and it comes first.
+2. Zero or more filters. A filter is a classifier with `pass_labels`. Detections whose top label from the filter is one of the pass labels go on to the next pipeline stage. The other detections are returned with the filter's label, marked non-terminal.
+3. The terminal classifier, which comes last and gives the detections that reach it their final label. It is marked `terminal=True`.
+
+An algorithm, identified by its key, may appear only once in a pipeline, because each detection keeps one label per algorithm key. The detector must subclass `APIObjectDetector` and every classifier must subclass `APIMothClassifier`. A pipeline that breaks a rule raises an error that names the rule when `trapdata/api/pipelines.py` is imported, so the service does not start.
+
+To add a pipeline from existing algorithms, add an entry to `PIPELINE_CHOICES`. This example detects insects, keeps the moths, and classifies them with the global species model:
+
+```python
+PIPELINE_CHOICES = {
+    # ...
+    "my_global_moths": PipelineDefinition(
+        stages=(
+            PipelineStage(algorithm=APIMothDetector),
+            PipelineStage(algorithm=MothClassifierBinary, pass_labels=("moth",)),
+            PipelineStage(algorithm=MothClassifierGlobal, terminal=True),
+        ),
+        name="Global moths (my deployment)",
+    ),
+}
+```
+
+`name` and `description` are what an operator sees when choosing a pipeline. Set them when the new pipeline uses the same terminal classifier as another pipeline, so the two can be told apart. `AMI_PIPELINES`, described above, selects which pipelines a deployment offers.
+
+To add a detector:
+
+1. Subclass `ObjectDetector` in `trapdata/ml/models/localization.py` with the model's weights, thresholds and post-processing. Set `api_only = True` if the desktop app cannot run it.
+2. Add an API class in `trapdata/api/models/localization.py` that lists `APIObjectDetector` first and the new class second, and implements `save_results` for its output. The inherited `detect()` and `run()` then work on both the worker and the `/process` paths.
+3. Add a `PipelineStage` constant for it next to `MOTH_DETECTOR` in `trapdata/api/pipelines.py`, and use that constant in new `PIPELINE_CHOICES` entries.
 
 ## Running the Antenna Worker
 
@@ -271,6 +309,16 @@ ami worker register --project 1 --project 2
 # Or register for all accessible projects:
 ami worker register
 ```
+
+**Add a new pipeline to a worker that is already deployed:**
+
+A worker offers the pipelines listed in its `AMI_PIPELINES` setting, so a new pipeline is not offered until it is added there and registered.
+
+1. Update the code and run `uv sync`, which installs any new dependencies.
+2. Add the pipeline slug to `AMI_PIPELINES` in `.env`. The slugs are the keys of `PIPELINE_CHOICES` in `trapdata/api/pipelines.py`. If `AMI_PIPELINES` is not set, the worker already offers every pipeline.
+3. Run `ami worker register`, with `--project` for each project that should see the pipeline. Antenna then lists it for this processing service.
+4. Restart the worker, and the API service if the deployment runs one. The models of the new pipeline are downloaded on first use.
+5. Check the worker log: the line "Checking for jobs for pipelines" must name the new slug.
 
 **Run the worker:**
 
