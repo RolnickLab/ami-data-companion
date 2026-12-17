@@ -7,7 +7,8 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from trapdata.api.api import CLASSIFIER_CHOICES, APIMothClassifier
+from trapdata.api.models.classification import APIMothClassifier
+from trapdata.api.pipelines import PIPELINE_CHOICES
 from trapdata.api.schemas import SourceImageRequest
 from trapdata.api.tests.image_server import StaticFileTestServer
 
@@ -78,18 +79,18 @@ def get_test_images(
     return source_images
 
 
-def get_pipeline_class(
+def get_terminal_algorithm_class(
     slug: str = "quebec_vermont_moths_2023",
 ) -> Type[APIMothClassifier]:
-    """Get classifier class by pipeline slug.
+    """Get the terminal algorithm class of a pipeline by its slug.
 
     Args:
         slug: Pipeline slug (default: "quebec_vermont_moths_2023")
 
     Returns:
-        APIMothClassifier class for the specified pipeline
+        APIMothClassifier class of the pipeline's terminal pipeline stage
     """
-    return CLASSIFIER_CHOICES[slug]
+    return PIPELINE_CHOICES[slug].terminal_algorithm
 
 
 @contextmanager

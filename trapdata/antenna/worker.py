@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime
 import time
+from collections import Counter
 from collections.abc import Callable
 
 import numpy as np
@@ -14,9 +15,13 @@ from trapdata.antenna.client import get_full_service_name, get_jobs
 from trapdata.antenna.datasets import CUDAPrefetcher, get_rest_dataloader
 from trapdata.antenna.result_posting import ResultPoster
 from trapdata.antenna.schemas import AntennaTaskResult, AntennaTaskResultError
-from trapdata.api.api import CLASSIFIER_CHOICES, should_filter_detections
-from trapdata.api.models.classification import MothClassifierBinary
-from trapdata.api.models.localization import APIMothDetector
+from trapdata.api.models.classification import APIMothClassifier
+from trapdata.api.models.localization import APIObjectDetector
+from trapdata.api.pipelines import (
+    PIPELINE_CHOICES,
+    PipelineStageRunner,
+    load_pipeline_stage_algorithm,
+)
 from trapdata.api.schemas import (
     DetectionResponse,
     PipelineResultsResponse,
@@ -24,6 +29,8 @@ from trapdata.api.schemas import (
 )
 from trapdata.common.logs import logger
 from trapdata.common.utils import log_time
+from trapdata.ml.models.base import InferenceBaseClass
+from trapdata.ml.pipeline_definition import PipelineDefinition, PipelineStage
 from trapdata.settings import Settings, read_settings
 
 MAX_PENDING_POSTS = 5  # Maximum number of concurrent result posts before blocking
@@ -129,100 +136,128 @@ def _worker_loop(gpu_id: int, pipelines: list[str]):
             time.sleep(SLEEP_TIME_SECONDS)
 
 
-def _apply_binary_classification(
-    binary_filter: "MothClassifierBinary",
-    detector_results: list[DetectionResponse],
-    image_tensors: dict[str, torch.Tensor],
-    image_detections: dict[str, list[DetectionResponse]],
-) -> tuple[list[DetectionResponse], list[DetectionResponse]]:
-    """Apply binary classification to filter moth vs non-moth detections.
+class AntennaWorkerPipelineStageRunner(PipelineStageRunner):
+    """Runs a pipeline on the Antenna worker, one batch of decoded images at a
+    time.
 
-    Args:
-        binary_filter: The binary classifier instance
-        detector_results: List of detections from the object detector
-        image_tensors: Mapping of image IDs to tensor data
-        image_detections: Mapping to store detections by image ID
+    Each pipeline stage's algorithm is loaded once, in ``__init__``.
+    ``n_items``, ``detect_seconds`` and ``classify_seconds`` hold the last
+    batch's numbers. A loaded algorithm keeps per-call state while it runs, so
+    one instance must not run two calls at once; the worker runs one process per
+    GPU and processes batches in sequence.
 
-    Returns:
-        Tuple of (moth_detections, non_moth_detections)
+    Usage::
+
+        pipeline_stage_runner = AntennaWorkerPipelineStageRunner(
+            pipeline_definition=PIPELINE_CHOICES["moth_binary"],
+            pipeline_slug="moth_binary",
+        )
+        detections = pipeline_stage_runner.run_batch(images=images, image_ids=ids)
+        seconds = pipeline_stage_runner.detect_seconds
     """
-    binary_filter.reset(detector_results)
 
-    # Process binary classification crops
-    binary_crops = []
-    binary_valid_indices = []
-    binary_transforms = binary_filter.get_transforms()
+    # The runner lives for a whole job, so anything stored on it stays in memory
+    # between batches. It holds only what belongs to the job: the loaded
+    # algorithms, the pipeline definition, slug and config, and timing numbers. A
+    # batch's images and detections are passed as arguments and returned, so they
+    # are freed when the batch call returns. Worker memory growth is an open
+    # concern; see #144.
+    __slots__ = ("pipeline_algorithms", "n_items", "detect_seconds", "classify_seconds")
 
-    for idx, dresp in enumerate(detector_results):
-        image_tensor = image_tensors[dresp.source_image_id]
-        bbox = dresp.bbox
-        y1, y2 = int(bbox.y1), int(bbox.y2)
-        x1, x2 = int(bbox.x1), int(bbox.x2)
-        if y1 >= y2 or x1 >= x2:
-            logger.warning(
-                f"Skipping binary classification {idx} with invalid bbox: "
-                f"({x1},{y1})->({x2},{y2})"
+    def __init__(
+        self,
+        *,
+        pipeline_definition: PipelineDefinition,
+        pipeline_slug: str,
+    ) -> None:
+        super().__init__(
+            pipeline_definition=pipeline_definition, pipeline_slug=pipeline_slug
+        )
+        # Keyed by algorithm class; PipelineDefinition keeps algorithm keys, and
+        # so classes, unique within a pipeline.
+        self.pipeline_algorithms: dict[
+            type[InferenceBaseClass], APIObjectDetector | APIMothClassifier
+        ] = {
+            pipeline_stage.algorithm: load_pipeline_stage_algorithm(
+                pipeline_stage=pipeline_stage
             )
-            continue
-        crop = image_tensor[:, y1:y2, x1:x2]
-        crop_transformed = binary_transforms(crop)
-        binary_crops.append(crop_transformed)
-        binary_valid_indices.append(idx)
+            for pipeline_stage in pipeline_definition.stages
+        }
+        self.n_items = 0
+        self.detect_seconds = 0.0
+        self.classify_seconds = 0.0
 
-    moth_detections = []
-    non_moth_detections = []
-
-    if binary_crops:
-        batched_binary_crops = torch.stack(binary_crops)
-        binary_out = binary_filter.predict_batch(batched_binary_crops)
-        binary_out = binary_filter.post_process_batch(binary_out)
-
-        for crop_i, idx in enumerate(binary_valid_indices):
-            dresp = detector_results[idx]
-            detection = binary_filter.update_detection_classification(
-                seconds_per_item=0,
-                image_id=dresp.source_image_id,
-                detection_idx=idx,
-                predictions=binary_out[crop_i],
+    def run_batch(
+        self, *, images: list[torch.Tensor], image_ids: list[str]
+    ) -> list[DetectionResponse]:
+        """Run every pipeline stage on one batch of images and return the
+        detections to report. Each image is a CHW float tensor with values from 0
+        to 1, and ``image_ids[i]`` names ``images[i]``. Image ids must be
+        unique, because the images are keyed by id and a repeated id would
+        silently drop an image; a repeated id raises ValueError."""
+        duplicate_image_ids = [
+            image_id for image_id, count in Counter(image_ids).items() if count > 1
+        ]
+        if duplicate_image_ids:
+            raise ValueError(
+                f"Each image in a batch needs its own id; repeated ids: "
+                f"{duplicate_image_ids}"
             )
+        self.n_items = 0
+        self.detect_seconds = 0.0
+        self.classify_seconds = 0.0
+        return self.run_pipeline_stages(
+            image_tensors=dict(zip(image_ids, images, strict=True))
+        )
 
-            # Separate moth from non-moth detections
-            for classification in detection.classifications:
-                if classification.classification == binary_filter.positive_binary_label:
-                    moth_detections.append(detection)
-                elif (
-                    classification.classification == binary_filter.negative_binary_label
-                ):
-                    non_moth_detections.append(detection)
-                    image_detections[detection.source_image_id].append(detection)
-                break
-
-    return moth_detections, non_moth_detections
+    def run_pipeline_stage(
+        self,
+        *,
+        pipeline_stage: PipelineStage,
+        detections: list[DetectionResponse],
+        image_tensors: dict[str, torch.Tensor] | None = None,
+    ) -> list[DetectionResponse]:
+        if image_tensors is None:
+            raise ValueError(
+                "The worker runs pipeline stages on images held in memory; "
+                "pass image_tensors, or call run_batch."
+            )
+        algorithm = self.pipeline_algorithms[pipeline_stage.algorithm]
+        started = time.perf_counter()
+        if pipeline_stage.is_detector:
+            assert isinstance(algorithm, APIObjectDetector)
+            processed_detections = algorithm.detect(
+                images=list(image_tensors.values()), image_ids=list(image_tensors)
+            )
+            self.n_items = len(image_tensors)
+            self.detect_seconds += time.perf_counter() - started
+        else:
+            assert isinstance(algorithm, APIMothClassifier)
+            processed_detections = algorithm.classify(
+                detections=detections, image_tensors=image_tensors
+            )
+            self.classify_seconds += time.perf_counter() - started
+        return processed_detections
 
 
 def _process_batch(
     batch: dict,
     batch_num: int,
-    detector: APIMothDetector,
-    classifier,
-    pipeline: str,
-    binary_filter: "MothClassifierBinary | None",
-    use_binary_filter: bool,
+    pipeline_stage_runner: AntennaWorkerPipelineStageRunner,
 ) -> tuple[int, int, list[AntennaTaskResult], float, float]:
-    """Process a single batch of images through detection and classification.
+    """Process a single batch of images through the pipeline stages that
+    ``pipeline_stage_runner`` runs, the same loop the /process path uses.
 
-    All large intermediates (image_tensors, crops, batched_crops, image_detections)
-    are local to this function and freed by Python's reference counting when it
-    returns, preventing memory accumulation across batches.
+    The batch's images and detections are held only in local variables here, in
+    the runner's ``run_batch`` and in each algorithm's ``detect`` or
+    ``classify`` call, which clears its per-call state when it ends. Nothing
+    that lives for the whole job keeps a reference to them after this function
+    returns.
 
     Args:
         batch: Dictionary with images, image_ids, reply_subjects, image_urls, failed_items
         batch_num: 0-based batch index (for logging)
-        detector: APIMothDetector instance (reset before call)
-        classifier: Terminal species classifier instance
-        pipeline: Pipeline slug for response payload
-        binary_filter: Binary moth/non-moth classifier, or None
-        use_binary_filter: Whether to run binary classification step
+        pipeline_stage_runner: The job's runner, with every algorithm loaded
 
     Returns:
         (n_items, n_detections, batch_results, detect_time, classify_time)
@@ -248,94 +283,24 @@ def _process_batch(
 
         batch_start_time = datetime.datetime.now()
 
-        # output is dict of "boxes", "labels", "scores"
-        batch_output = []
-        if len(images) > 0:
-            batch_output = detector.predict_batch(images)
-
-        n_items = len(batch_output)
-        batch_output = list(detector.post_process_batch(batch_output))
-
         # Convert image_ids to list if needed
         if isinstance(image_ids, (np.ndarray, torch.Tensor)):
             image_ids = image_ids.tolist()
 
-        # TODO CGJS: Add seconds per item calculation for both detector and classifier
-        detector.save_results(
-            item_ids=image_ids,
-            batch_output=batch_output,
-            seconds_per_item=0,
+        detections_to_return = pipeline_stage_runner.run_batch(
+            images=images, image_ids=image_ids
         )
-        detect_time = (datetime.datetime.now() - batch_start_time).total_seconds()
+        n_items = pipeline_stage_runner.n_items
+        detect_time = pipeline_stage_runner.detect_seconds
+        classify_time = pipeline_stage_runner.classify_seconds
 
-        # Group detections by image_id
+        # Group the returned detections by image for posting.
         image_detections: dict[str, list[DetectionResponse]] = {
             img_id: [] for img_id in image_ids
         }
-        image_tensors = dict(zip(image_ids, images, strict=True))
-
-        # Apply binary classification filter if needed
-        detector_results = detector.results
-
-        if use_binary_filter:
-            assert binary_filter is not None, "Binary filter not initialized"
-            (
-                detections_for_terminal_classifier,
-                detections_to_return,
-            ) = _apply_binary_classification(
-                binary_filter,
-                detector_results,
-                image_tensors,
-                image_detections,
-            )
-        else:
-            detections_for_terminal_classifier = detector_results
-            detections_to_return = []
-
-        # Run terminal classifier on filtered detections
-        classifier.reset(detections_for_terminal_classifier)
-        classify_transforms = classifier.get_transforms()
-
-        # Collect and transform all crops for batched classification
-        crops = []
-        valid_indices = []
-        n_detections = 0
-        for idx, dresp in enumerate(detections_for_terminal_classifier):
-            image_tensor = image_tensors[dresp.source_image_id]
-            bbox = dresp.bbox
-            y1, y2 = int(bbox.y1), int(bbox.y2)
-            x1, x2 = int(bbox.x1), int(bbox.x2)
-            if y1 >= y2 or x1 >= x2:
-                logger.warning(
-                    f"Skipping detection {idx} with invalid bbox: "
-                    f"({x1},{y1})->({x2},{y2})"
-                )
-                continue
-            crop = image_tensor[:, y1:y2, x1:x2]
-            crop_transformed = classify_transforms(crop)
-            crops.append(crop_transformed)
-            valid_indices.append(idx)
-
-        classify_start = datetime.datetime.now()
-        if crops:
-            batched_crops = torch.stack(crops)
-            classifier_out = classifier.predict_batch(batched_crops)
-            classifier_out = classifier.post_process_batch(classifier_out)
-
-            for crop_i, idx in enumerate(valid_indices):
-                dresp = detections_for_terminal_classifier[idx]
-                detection = classifier.update_detection_classification(
-                    seconds_per_item=0,
-                    image_id=dresp.source_image_id,
-                    detection_idx=idx,
-                    predictions=classifier_out[crop_i],
-                )
-                image_detections[dresp.source_image_id].append(detection)
-                n_detections += 1
-
-        classify_time = (datetime.datetime.now() - classify_start).total_seconds()
-        # Count non-moth detections returned from binary filter
-        n_detections += len(detections_to_return)
+        for detection in detections_to_return:
+            image_detections[detection.source_image_id].append(detection)
+        n_detections = len(detections_to_return)
 
         # Calculate batch processing time
         batch_end_time = datetime.datetime.now()
@@ -347,7 +312,7 @@ def _process_batch(
         ):
             source_image = SourceImageResponse(id=image_id, url=image_url)
             pipeline_response = PipelineResultsResponse(
-                pipeline=pipeline,
+                pipeline=pipeline_stage_runner.pipeline_slug,
                 source_images=[source_image],
                 detections=image_detections[image_id],
                 total_time=batch_elapsed / len(image_ids),
@@ -421,13 +386,8 @@ def _process_job(
         job_id=job_id,
         settings=settings,
     )
-    classifier = None
-    detector = None
-
-    # Check if binary filtering is needed once for the entire job
-    classifier_class = CLASSIFIER_CHOICES[pipeline]
-    use_binary_filter = should_filter_detections(classifier_class)
-    binary_filter = None
+    pipeline_stage_runner: AntennaWorkerPipelineStageRunner | None = None
+    pipeline_definition = PIPELINE_CHOICES[pipeline]
 
     if device is None:
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -461,44 +421,22 @@ def _process_job(
                 logger.warning(f"Batch {i + 1} is empty, skipping")
                 continue
 
-            # Defer instantiation of poster, detector and classifiers until we have data
-            if not classifier:
-                classifier = classifier_class(
-                    source_images=[],
-                    detections=[],
-                    include_features=settings.include_features,
-                    include_logits=settings.include_logits,
+            # Defer loading the poster and the algorithms until there is data, so
+            # an empty job loads no model weights. Each algorithm is loaded once
+            # here, then reused across batches.
+            if pipeline_stage_runner is None:
+                pipeline_stage_runner = AntennaWorkerPipelineStageRunner(
+                    pipeline_definition=pipeline_definition, pipeline_slug=pipeline
                 )
-                detector = APIMothDetector([])
                 result_poster = ResultPoster(max_pending=MAX_PENDING_POSTS)
 
-                if use_binary_filter:
-                    binary_filter = MothClassifierBinary(
-                        source_images=[],
-                        detections=[],
-                        terminal=False,
-                        # See the note in api.py: the binary gate can return
-                        # logits but not features.
-                        include_logits=settings.include_logits,
-                    )
-
-            assert detector is not None, "Detector not initialized"
-            assert classifier is not None, "Classifier not initialized"
             assert result_poster is not None, "ResultPoster not initialized"
-            assert not (
-                use_binary_filter and binary_filter is None
-            ), "Binary filter not initialized"
-            detector.reset([])
             did_work = True
 
             n_items, n_detections, batch_results, det_time, cls_time = _process_batch(
-                batch,
-                i,
-                detector,
-                classifier,
-                pipeline,
-                binary_filter,
-                use_binary_filter,
+                batch=batch,
+                batch_num=i,
+                pipeline_stage_runner=pipeline_stage_runner,
             )
             items += n_items
             total_detections += n_detections
