@@ -13,6 +13,8 @@ from trapdata.ml.models.classification import (
     MothNonMothClassifier,
     PanamaMothSpeciesClassifier2024,
     PanamaMothSpeciesClassifierMixedResolution2023,
+    PanamaPlusWithOODClassifier2025,
+    PanamaPlusWithOODClassifier2025v2,
     QuebecVermontMothSpeciesClassifier2024,
     TuringAnguillaSpeciesClassifier,
     TuringCostaRicaSpeciesClassifier,
@@ -47,17 +49,37 @@ class APIMothClassifier(
         detections: typing.Iterable[DetectionResponse],
         terminal: bool = True,
         *args,
+        include_features: bool = False,
+        include_logits: bool = True,
         **kwargs,
     ):
         self.source_images = source_images
         self.detections = list(detections)
         self.terminal = terminal
+        self.include_features = include_features
+        self.include_logits = include_logits
+        self._last_features: torch.Tensor | None = None
         self.results: list[DetectionResponse] = []
         super().__init__(*args, **kwargs)
+        if include_features and not self.supports_features():
+            logger.warning(
+                f"{self.__class__.__name__} has no feature extractor, so "
+                "classifications will be returned without features. Only "
+                "classifiers built on Resnet50TimmClassifier support them."
+            )
         logger.info(
             f"Initialized {self.__class__.__name__} with {len(self.detections)} "
             "detections"
         )
+
+    @classmethod
+    def supports_features(cls) -> bool:
+        """Whether this classifier can return backbone features at all.
+
+        Lets callers tell "features were switched off" apart from "this model
+        cannot produce them", which otherwise both look like ``features=None``.
+        """
+        return cls.forward_with_features is not InferenceBaseClass.forward_with_features
 
     def reset(self, detections: typing.Iterable[DetectionResponse]):
         self.detections = list(detections)
@@ -71,28 +93,60 @@ class APIMothClassifier(
             batch_size=self.batch_size,
         )
 
-    def post_process_batch(self, logits: torch.Tensor):
-        """
-        Return the labels, softmax/calibrated scores, and the original logits for
-        each image in the batch.
+    def get_ood_score(self, preds):
+        pass
 
-        Almost like the base class method, but we need to return the logits as well.
+    @torch.no_grad()
+    def predict_batch(self, batch: torch.Tensor) -> torch.Tensor:
+        """Return the batch logits, stashing features for ``post_process_batch``.
+
+        The base class ``run()`` calls these two in sequence on one batch, which
+        is what lets the features be handed over on the instance. ``no_grad`` is
+        declared here rather than left to the caller, since the worker drives
+        these two methods directly.
         """
+        batch_input = batch.to(self.device, non_blocking=True)
+        if self.include_features:
+            logits, self._last_features = self.forward_with_features(batch_input)
+        else:
+            logits, self._last_features = self.model(batch_input), None
+        return logits
+
+    def post_process_batch(self, batch_output: torch.Tensor) -> list[ClassifierResult]:
+        """
+        Return ClassifierResult objects with labels, scores, and
+        optional logits and feature vectors for each image in the batch.
+        """
+        logits = batch_output
+        features = self._last_features
+        self._last_features = None  # Release GPU tensor reference
         predictions = torch.nn.functional.softmax(logits, dim=1)
         predictions = predictions.cpu().numpy()
-        logits = logits.cpu()
+        logits_cpu = logits.cpu() if self.include_logits else None
+        if features is not None:
+            features = features.cpu()
+
+        if self.class_prior is None:
+            ood_scores = np.max(predictions, axis=-1)
+        else:
+            ood_scores = np.max(predictions - self.class_prior, axis=-1)
+        # Ensure higher scores indicate more likelihood that it is OOD.
+        ood_scores = 1 - ood_scores
 
         batch_results = []
 
         for i, pred in enumerate(predictions):
             class_indices = np.arange(len(pred))
-            labels = [self.category_map[i] for i in class_indices]
-            logit = logits[i].tolist()
+            labels = [self.category_map[idx] for idx in class_indices]
+            logit = logits_cpu[i].tolist() if logits_cpu is not None else None
+            feature_vec = features[i].tolist() if features is not None else None
 
             result = ClassifierResult(
                 labels=labels,
                 logit=logit,
                 scores=pred.tolist(),
+                features=feature_vec,
+                ood_score=float(ood_scores[i]),
             )
 
             batch_results.append(result)
@@ -102,19 +156,6 @@ class APIMothClassifier(
         return batch_results
 
     def get_best_label(self, predictions):
-        """
-        Convenience method to get the best label from the predictions, which are a list of tuples
-        in the order of the model's class index, NOT the values.
-
-        This must not modify the predictions list!
-
-        predictions look like:
-        [
-            ('label1', score1, logit1),
-            ('label2', score2, logit2),
-            ...
-        ]
-        """
         best_label = predictions.labels[np.argmax(predictions.scores)]
         return best_label
 
@@ -172,6 +213,8 @@ class APIMothClassifier(
             classification=self.get_best_label(predictions),
             scores=predictions.scores,
             logits=predictions.logit,
+            features=predictions.features,
+            ood_score=predictions.ood_score,
             inference_time=seconds_per_item,
             algorithm=AlgorithmReference(name=self.name, key=self.get_key()),
             timestamp=datetime.datetime.now(),
@@ -183,7 +226,7 @@ class APIMothClassifier(
     # These classes are combined with the ML-layer classes by multiple
     # inheritance, so a method name here must not be one the ML-layer classes
     # define (run, reset, predict_batch, save_results) unless it is meant to
-    # replace that behaviour, as run() does. run() reads images through the
+    # replace that behaviour, as run() and predict_batch() do. run() reads images through the
     # algorithm's own dataset; classify() takes images already in memory.
     @torch.no_grad()
     def classify(
@@ -317,4 +360,14 @@ class MothClassifierGlobal(APIMothClassifier, GlobalMothSpeciesClassifier):
 
 
 class InsectOrderClassifier(APIMothClassifier, InsectOrderClassifier2025):
+    pass
+
+
+class MothClassifierPanamaPlus2025(APIMothClassifier, PanamaPlusWithOODClassifier2025):
+    pass
+
+
+class MothClassifierPanamaPlus2025v2(
+    APIMothClassifier, PanamaPlusWithOODClassifier2025v2
+):
     pass

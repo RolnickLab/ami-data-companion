@@ -17,6 +17,8 @@ from .models.classification import (
     MothClassifierGlobal,
     MothClassifierPanama,
     MothClassifierPanama2024,
+    MothClassifierPanamaPlus2025,
+    MothClassifierPanamaPlus2025v2,
     MothClassifierQuebecVermont,
     MothClassifierTuringAnguilla,
     MothClassifierTuringCostaRica,
@@ -95,6 +97,8 @@ def _anybug_species_pipeline(
 
 
 PIPELINE_CHOICES: dict[str, PipelineDefinition] = {
+    "panama_plus_moths_2025v2": _species_pipeline(MothClassifierPanamaPlus2025v2),
+    "panama_plus_moths_2025": _species_pipeline(MothClassifierPanamaPlus2025),
     "panama_moths_2023": _species_pipeline(MothClassifierPanama),
     "panama_moths_2024": _species_pipeline(MothClassifierPanama2024),
     "quebec_vermont_moths_2023": _species_pipeline(MothClassifierQuebecVermont),
@@ -263,13 +267,19 @@ def make_algorithm_config_response(
 
 def load_pipeline_stage_algorithm(
     pipeline_stage: PipelineStage,
+    classifier_options: dict | None = None,
 ) -> APIObjectDetector | APIMothClassifier:
     """Load a pipeline stage's algorithm with no images, as /info and the worker
-    do before any images arrive. Loading reads the algorithm's weights."""
+    do before any images arrive. Loading reads the algorithm's weights.
+    ``classifier_options`` are extra keyword arguments for a classifier; a
+    detector ignores them."""
     if pipeline_stage.is_detector:
         return pipeline_stage.algorithm(source_images=[])
     return pipeline_stage.algorithm(
-        source_images=[], detections=[], terminal=pipeline_stage.terminal
+        source_images=[],
+        detections=[],
+        terminal=pipeline_stage.terminal,
+        **(classifier_options or {}),
     )
 
 
@@ -363,6 +373,19 @@ class PipelineStageRunner:
         self.pipeline_definition = pipeline_definition
         self.pipeline_slug = pipeline_slug
         self.config = config or PipelineConfigRequest()
+
+    def classifier_options_from_config(self, *, pipeline_stage: PipelineStage) -> dict:
+        """Map the config's feature and logits options onto keyword arguments
+        for the classifier of one pipeline stage.
+
+        Every classifier returns logits when asked. Only the terminal classifier
+        is asked for features: a filter such as the binary classifier has no
+        backbone hook, so asking it for features would return nothing.
+        """
+        classifier_options = {"include_logits": self.config.include_logits}
+        if pipeline_stage.terminal:
+            classifier_options["include_features"] = self.config.include_features
+        return classifier_options
 
     def run_pipeline_stage(
         self,
@@ -532,7 +555,9 @@ class ProcessEndpointPipelineStageRunner(PipelineStageRunner):
             return detector.run()
         # This is the one place that maps the request's config onto the
         # algorithms: example_config_param goes to the terminal algorithm only.
-        request_options = {}
+        request_options = self.classifier_options_from_config(
+            pipeline_stage=pipeline_stage
+        )
         if pipeline_stage.terminal:
             request_options["example_config_param"] = self.config.example_config_param
         algorithm: APIMothClassifier = pipeline_stage.algorithm(

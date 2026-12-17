@@ -40,6 +40,7 @@ class SourceImage(pydantic.BaseModel):
     width: int | None = None
     height: int | None = None
     timestamp: datetime.datetime | None = None
+    deployment: "DeploymentReference | None" = None
 
     # Validate that there is at least one of the following fields
     @pydantic.model_validator(mode="after")
@@ -67,6 +68,23 @@ class SourceImage(pydantic.BaseModel):
         return self._pil
 
 
+class DeploymentReference(pydantic.BaseModel):
+    """Reference to a deployment."""
+
+    name: str = pydantic.Field(
+        description="Name of the deployment, e.g. 'Vermont Moth Camera Station 1'.",
+        examples=["vermont-moth-camera-station-1"],
+    )
+    key: str = pydantic.Field(
+        description=(
+            "A unique key for the deployment, used to reference it in the API. "
+            "In practive the ADC's deployment key and name are the same and are "
+            "derived from the root folder name of the source image."
+        ),
+        examples=["vermont-moth-camera-station-1"],
+    )
+
+
 class AlgorithmReference(pydantic.BaseModel):
     name: str
     key: str
@@ -92,14 +110,24 @@ class ClassificationResponse(pydantic.BaseModel):
         ),
         repr=False,  # Too long to display in the repr
     )
-    logits: list[float] = pydantic.Field(
-        default_factory=list,
+    logits: list[float] | None = pydantic.Field(
+        default=None,
         description=(
-            "The raw logits output by the model, before any calibration or "
-            "normalization."
+            "Raw logits (unnormalized model outputs) for each class. "
+            "Omitted when include_logits=false in the pipeline config."
         ),
-        repr=False,  # Too long to display in the repr
+        repr=False,
     )
+    features: list[float] | None = pydantic.Field(
+        default=None,
+        description=(
+            "Feature vector (embedding) extracted from the model backbone before "
+            "the classification head. Only included when include_features=true in "
+            "the pipeline config."
+        ),
+        repr=False,
+    )
+    ood_score: float | None = None
     inference_time: float | None = None
     algorithm: AlgorithmReference
     terminal: bool = True
@@ -141,6 +169,7 @@ class SourceImageResponse(pydantic.BaseModel):
 
     id: str
     url: str
+    deployment: "DeploymentReference | None" = None
 
 
 class AlgorithmCategoryMapResponse(pydantic.BaseModel):
@@ -239,6 +268,23 @@ class PipelineConfigRequest(pydantic.BaseModel):
         description="Example of a configuration parameter for a pipeline.",
         examples=[3],
     )
+    include_features: bool = pydantic.Field(
+        default=False,
+        description=(
+            "Whether to include feature vectors (embeddings) in classification "
+            "responses. Feature vectors are 2048-dim floats extracted from the "
+            "model backbone. Disabled by default to reduce response size."
+        ),
+    )
+    include_logits: bool = pydantic.Field(
+        default=True,
+        description=(
+            "Whether to include raw logits in classification responses. "
+            "Logits are the unnormalized model outputs before softmax. "
+            "On by default: downstream consumers re-score classifications from "
+            "them. Turn it off to reduce response size."
+        ),
+    )
 
 
 class PipelineRequest(pydantic.BaseModel):
@@ -279,6 +325,7 @@ class PipelineResultsResponse(pydantic.BaseModel):
     total_time: float
     source_images: list[SourceImageResponse]
     detections: list[DetectionResponse]
+    deployments: list[DeploymentReference] | None = None
     config: PipelineConfigRequest = PipelineConfigRequest()
 
 
