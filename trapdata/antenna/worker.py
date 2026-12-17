@@ -24,6 +24,7 @@ from trapdata.api.pipelines import (
 )
 from trapdata.api.schemas import (
     DetectionResponse,
+    PipelineConfigRequest,
     PipelineResultsResponse,
     SourceImageResponse,
 )
@@ -169,9 +170,12 @@ class AntennaWorkerPipelineStageRunner(PipelineStageRunner):
         *,
         pipeline_definition: PipelineDefinition,
         pipeline_slug: str,
+        config: PipelineConfigRequest | None = None,
     ) -> None:
         super().__init__(
-            pipeline_definition=pipeline_definition, pipeline_slug=pipeline_slug
+            pipeline_definition=pipeline_definition,
+            pipeline_slug=pipeline_slug,
+            config=config,
         )
         # Keyed by algorithm class; PipelineDefinition keeps algorithm keys, and
         # so classes, unique within a pipeline.
@@ -179,7 +183,10 @@ class AntennaWorkerPipelineStageRunner(PipelineStageRunner):
             type[InferenceBaseClass], APIObjectDetector | APIMothClassifier
         ] = {
             pipeline_stage.algorithm: load_pipeline_stage_algorithm(
-                pipeline_stage=pipeline_stage
+                pipeline_stage=pipeline_stage,
+                classifier_options=self.classifier_options_from_config(
+                    pipeline_stage=pipeline_stage
+                ),
             )
             for pipeline_stage in pipeline_definition.stages
         }
@@ -426,7 +433,12 @@ def _process_job(
             # here, then reused across batches.
             if pipeline_stage_runner is None:
                 pipeline_stage_runner = AntennaWorkerPipelineStageRunner(
-                    pipeline_definition=pipeline_definition, pipeline_slug=pipeline
+                    pipeline_definition=pipeline_definition,
+                    pipeline_slug=pipeline,
+                    config=PipelineConfigRequest(
+                        include_features=settings.include_features,
+                        include_logits=settings.include_logits,
+                    ),
                 )
                 result_poster = ResultPoster(max_pending=MAX_PENDING_POSTS)
 
