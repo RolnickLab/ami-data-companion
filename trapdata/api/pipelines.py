@@ -14,6 +14,8 @@ from .models.classification import (
     APIMothClassifier,
     InsectOrderClassifier,
     MothClassifierBinary,
+    MothClassifierBioCLIP25Newfoundland,
+    MothClassifierBioCLIP25Panama,
     MothClassifierGlobal,
     MothClassifierPanama,
     MothClassifierPanama2024,
@@ -117,6 +119,8 @@ PIPELINE_CHOICES: dict[str, PipelineDefinition] = {
             PipelineStage(algorithm=InsectOrderClassifier, terminal=True),
         )
     ),
+    "bioclip_2_5_newfoundland": _species_pipeline(MothClassifierBioCLIP25Newfoundland),
+    "bioclip_2_5_panama": _species_pipeline(MothClassifierBioCLIP25Panama),
     "insect_orders_2025_global_moths_2024": PipelineDefinition(
         stages=(
             MOTH_DETECTOR,
