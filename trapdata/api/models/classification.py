@@ -30,8 +30,8 @@ from ..schemas import (
 from .base import APIInferenceBaseClass
 
 # Most crops a classifier transforms, stacks and classifies at once in
-# classify(). A detector can return thousands of boxes per image, and stacking
-# every crop of a batch into one tensor can exhaust memory.
+# classify(). A detector can return hundreds of boxes per image, and stacking
+# every crop of a batch of images into one tensor can exhaust memory.
 CROP_CHUNK_SIZE = 256
 
 
@@ -199,7 +199,8 @@ class APIMothClassifier(
         detection whose box has zero width or height in pixels cannot be cropped;
         it is logged and left out of the returned list, so it is not returned as a
         bare box. Crops are transformed and classified ``CROP_CHUNK_SIZE`` at a
-        time, so the memory used does not grow with the number of detections.
+        time, so the memory for transformed crops does not grow with the number of
+        detections.
         Returns the detections it classified. The per-call state on the
         classifier is cleared when the call ends, also when it raises, so a
         classifier loaded for a whole job does not keep a batch alive. Callers

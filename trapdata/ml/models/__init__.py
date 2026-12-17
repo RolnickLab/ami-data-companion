@@ -25,9 +25,9 @@ def get_default_model(choices: EnumMeta) -> str:
 def desktop_object_detectors() -> list[type[ObjectDetector]]:
     """Return the detectors the desktop app and CLI offer, in definition order.
 
-    Every descendant of ObjectDetector is a candidate, not only its direct
-    subclasses, so a detector cannot become selectable just by sharing a base
-    class. Detectors marked api_only, which include every API wrapper, run only
+    Every descendant of ObjectDetector is considered, not only its direct
+    subclasses, so a detector built on a shared base class follows the same
+    rule. Detectors marked api_only, which include every API wrapper, run only
     behind the API and the Antenna worker and are left out.
     """
     detectors = []

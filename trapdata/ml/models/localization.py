@@ -620,7 +620,7 @@ class AnyBugObjectDetector_YOLO26s_Mixed_v2(YoloOBBObjectDetector):
     weights_path = "anybug/detection/Anybug-Mixed-v2-0.pt"
     weights_sha256 = "5e7926f081704dbdf19014bc4240e35e0bea1290c71f595fe4db39d1621db167"
     description = (
-        "Finds every arthropod in a photo as one class, 'creature'. "
+        "Finds arthropods in a photo as one class, 'creature'. "
         "Anybug-Mixed-v2-0 is a YOLO26s oriented-box model, trained at 1600 px "
         "on light-trap sheets, sticky cards, trays and close-up nature photos "
         "by Digital Naturalism Laboratories and collaborators."
