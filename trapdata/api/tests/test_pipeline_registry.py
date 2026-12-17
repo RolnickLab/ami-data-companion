@@ -100,6 +100,22 @@ def test_config_response_name_comes_from_the_pipeline_or_its_terminal():
     assert [a.key for a in unnamed.algorithms] == ["stub-detector", "filter", "species"]
 
 
+def test_algorithm_link_is_the_model_card_when_one_is_published():
+    """An algorithm with a published model card links to it; the others link to
+    their weights file."""
+    with_card = stub_terminal({}, model_card_url="https://doi.org/10.0000/example")
+    without_card = stub_terminal({})
+
+    assert (
+        pipelines.make_algorithm_config_response(with_card()).uri
+        == "https://doi.org/10.0000/example"
+    )
+    assert (
+        pipelines.make_algorithm_config_response(without_card()).uri
+        == without_card.weights_path
+    )
+
+
 def test_every_pipeline_advertises_a_distinct_name():
     """Two pipelines with the same advertised name look identical in the
     platform's picker. Reads class attributes only, so no weights load."""
