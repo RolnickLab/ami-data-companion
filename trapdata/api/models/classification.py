@@ -180,6 +180,7 @@ class APIMothClassifier(
     # define (run, reset, predict_batch, save_results) unless it is meant to
     # replace that behaviour, as run() does. run() reads images through the
     # algorithm's own dataset; classify() takes images already in memory.
+    @torch.no_grad()
     def classify(
         self,
         detections: list[DetectionResponse],
