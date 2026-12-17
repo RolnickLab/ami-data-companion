@@ -7,6 +7,7 @@ worker both run pipelines through the code here.
 import torch
 
 from ..common.logs import logger
+from ..ml import trained_heads
 from ..ml.pipeline_definition import PipelineDefinition, PipelineStage
 from ..ml.utils import resolve_model_url
 from . import settings
@@ -14,6 +15,8 @@ from .models.classification import (
     APIMothClassifier,
     InsectOrderClassifier,
     MothClassifierBinary,
+    MothClassifierBioCLIP25Newfoundland,
+    MothClassifierBioCLIP25Panama,
     MothClassifierGlobal,
     MothClassifierPanama,
     MothClassifierPanama2024,
@@ -22,6 +25,7 @@ from .models.classification import (
     MothClassifierTuringCostaRica,
     MothClassifierTuringKenyaUganda,
     MothClassifierUKDenmark,
+    register_retrained_heads,
 )
 from .models.localization import (
     APIAnyBugDetector_YOLO26s_Mixed_v2,
@@ -117,6 +121,8 @@ PIPELINE_CHOICES: dict[str, PipelineDefinition] = {
             PipelineStage(algorithm=InsectOrderClassifier, terminal=True),
         )
     ),
+    "bioclip_2_5_newfoundland": _species_pipeline(MothClassifierBioCLIP25Newfoundland),
+    "bioclip_2_5_panama": _species_pipeline(MothClassifierBioCLIP25Panama),
     "insect_orders_2025_global_moths_2024": PipelineDefinition(
         stages=(
             MOTH_DETECTOR,
@@ -180,6 +186,34 @@ for _pipeline_slug, _pipeline_definition in PIPELINE_CHOICES.items():
     )
 
 
+def register_retrained_pipelines(
+    pipeline_choices: dict[str, PipelineDefinition], directory: str | None = None
+) -> list[str]:
+    """
+    Offer every retrained head on disk as its own species pipeline, and return the
+    slugs that were added.
+
+    register_retrained_heads builds one classifier class per head. Each new class
+    becomes the terminal pipeline stage of a species pipeline, so a retrained head
+    runs behind the same detector and moth filter as the head it was trained from.
+    """
+    classifier_choices = {
+        pipeline_slug: pipeline_definition.terminal_algorithm
+        for pipeline_slug, pipeline_definition in pipeline_choices.items()
+    }
+    added_pipeline_slugs = register_retrained_heads(classifier_choices, directory)
+    for pipeline_slug in added_pipeline_slugs:
+        pipeline_choices[pipeline_slug] = _species_pipeline(
+            classifier_choices[pipeline_slug]
+        )
+    return added_pipeline_slugs
+
+
+# Heads this service retrained in an earlier run are offered alongside the ones it ships
+# with, so a restart does not lose them.
+register_retrained_pipelines(PIPELINE_CHOICES)
+
+
 # ---------------------------------------------------------------------------
 # Selection: the pipelines a deployment offers
 # ---------------------------------------------------------------------------
@@ -215,7 +249,15 @@ def select_pipelines(
             f"Unknown pipeline(s){where}: {', '.join(unknown)}. "
             f"Must be one of: {', '.join(PIPELINE_CHOICES)}"
         )
-    return {slug: PIPELINE_CHOICES[slug] for slug in slugs}
+    selected = {slug: PIPELINE_CHOICES[slug] for slug in slugs}
+    # Heads this service retrained are always offered: they exist only because someone
+    # trained them here to use them, and no setting written before the run can name them.
+    selected.update(
+        (slug, pipeline_definition)
+        for slug, pipeline_definition in PIPELINE_CHOICES.items()
+        if slug.startswith(trained_heads.RETRAINED_PREFIX)
+    )
+    return selected
 
 
 # ---------------------------------------------------------------------------
@@ -258,6 +300,8 @@ def make_algorithm_config_response(
         category_map=category_map,
         # A published model card says more than a link to the weights file.
         uri=algorithm.model_card_url or resolve_model_url(algorithm.weights_path),
+        trainable=getattr(algorithm, "trainable", False),
+        embedding_dimensions=getattr(algorithm, "embedding_dimensions", None),
     )
 
 
