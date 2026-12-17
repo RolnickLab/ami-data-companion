@@ -33,6 +33,11 @@ from ..schemas import (
 )
 from .base import APIInferenceBaseClass
 
+# Most crops a classifier transforms, stacks and classifies at once in
+# classify(). A detector can return hundreds of boxes per image, and stacking
+# every crop of a batch of images into one tensor can exhaust memory.
+CROP_CHUNK_SIZE = 256
+
 
 class APIMothClassifier(
     APIInferenceBaseClass,
@@ -209,8 +214,11 @@ class APIMothClassifier(
         values from 0 to 1. Each label is attached to its detection in place. A
         detection whose box has zero width or height in pixels cannot be cropped;
         it is logged and left out of the returned list, so it is not returned as a
-        bare box. Returns the detections it classified. The per-call state on
-        the classifier is cleared when the call ends, also when it raises, so a
+        bare box. Crops are transformed and classified ``CROP_CHUNK_SIZE`` at a
+        time, so the memory for transformed crops does not grow with the number of
+        detections.
+        Returns the detections it classified. The per-call state on the
+        classifier is cleared when the call ends, also when it raises, so a
         classifier loaded for a whole job does not keep a batch alive. Callers
         use the return value and do not read ``results`` afterwards.
 
@@ -239,21 +247,26 @@ class APIMothClassifier(
                         f"({x1},{y1})->({x2},{y2})"
                     )
                     continue
-                crop = image_tensor[:, y1:y2, x1:x2]
-                crops.append(transforms(crop))
+                # A slice is a view of the image tensor, so collecting them is cheap.
+                crops.append(image_tensor[:, y1:y2, x1:x2])
                 valid_indices.append(idx)
 
-            if crops:
-                batched_crops = torch.stack(crops)
-                predictions_batch = self.predict_batch(batched_crops)
-                predictions_batch = self.post_process_batch(predictions_batch)
-                for crop_i, idx in enumerate(valid_indices):
-                    detection = self.detections[idx]
+            for start in range(0, len(crops), CROP_CHUNK_SIZE):
+                chunk = torch.stack(
+                    [
+                        transforms(crop)
+                        for crop in crops[start : start + CROP_CHUNK_SIZE]
+                    ]
+                )
+                predictions_batch = self.post_process_batch(self.predict_batch(chunk))
+                for idx, predictions in zip(
+                    valid_indices[start : start + CROP_CHUNK_SIZE], predictions_batch
+                ):
                     self.update_detection_classification(
                         seconds_per_item=0,
-                        image_id=detection.source_image_id,
+                        image_id=self.detections[idx].source_image_id,
                         detection_idx=idx,
-                        predictions=predictions_batch[crop_i],
+                        predictions=predictions,
                     )
 
             return [self.detections[idx] for idx in valid_indices]
