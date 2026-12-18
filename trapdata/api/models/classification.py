@@ -42,6 +42,11 @@ class APIMothClassifier(
     InferenceBaseClass,
 ):
     task_type = "classification"
+    # Defaults for the per-instance state that __init__ sets, so that a subclass
+    # that does not call it still classifies without embeddings.
+    include_embeddings: bool = False
+    _embedding_only: bool = False
+    _last_features: torch.Tensor | None = None
 
     def __init__(
         self,
