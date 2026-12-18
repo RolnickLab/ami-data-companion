@@ -14,7 +14,12 @@ from trapdata import logger
 from trapdata.common.schemas import FilePath
 from trapdata.common.utils import slugify
 from trapdata.db.models.queue import QueueManager
-from trapdata.ml.utils import StopWatch, get_device, get_or_download_file
+from trapdata.ml.utils import (
+    StopWatch,
+    get_device,
+    get_or_download_file,
+    resolve_model_url,
+)
 
 
 class BatchEmptyException(Exception):
@@ -70,6 +75,9 @@ class InferenceBaseClass:
     image_base_path: FilePath
     name = "Unknown Inference Model"
     description = str()
+    # Web page of the published model card, such as a Zenodo record. Set it when
+    # one exists: the API then links to it instead of to the weights file.
+    model_card_url: Union[str, None] = None
     model_type = None
     device = None
     weights_path = None
@@ -121,6 +129,16 @@ class InferenceBaseClass:
 
     @classmethod
     def get_key(cls):
+        """Return the string that identifies this algorithm: the class's ``key``
+        when it sets one, otherwise a slug of its ``name``.
+
+        Pipelines and results tell algorithms apart by this key, so renaming an
+        algorithm changes its identity. The same algorithm must be recognisable
+        across processing services and databases, which a slug of a name does
+        not guarantee, so the plan is to identify each algorithm by a UUID
+        instead. Compare algorithms through ``get_key()``, never by ``name``,
+        so that change stays in this one place.
+        """
         if hasattr(cls, "key") and cls.key:  # type: ignore
             return cls.key  # type: ignore
         else:
@@ -129,7 +147,7 @@ class InferenceBaseClass:
     def get_weights(self, weights_path):
         if weights_path:
             return get_or_download_file(
-                weights_path,
+                resolve_model_url(weights_path),
                 self.user_data_path or torch.hub.get_dir(),
                 prefix="models",
             )
@@ -139,7 +157,7 @@ class InferenceBaseClass:
     def get_labels(self, labels_path) -> dict[int, str]:
         if labels_path:
             local_path = get_or_download_file(
-                labels_path,
+                resolve_model_url(labels_path),
                 self.user_data_path or torch.hub.get_dir(),
                 prefix="models",
             )
@@ -193,7 +211,7 @@ class InferenceBaseClass:
         Example:
 
         model = torch.nn.Module()
-        checkpoint = torch.load(self.weights, map_location=self.device)
+        checkpoint = load_model_checkpoint(self.weights, self.device)
         model.load_state_dict(checkpoint["model_state_dict"])
         model = model.to(self.device)
         model.eval()

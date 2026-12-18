@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import datetime
+import gc
 import os
 import time
+from collections import Counter
 from collections.abc import Callable
 
 import numpy as np
@@ -15,9 +17,13 @@ from trapdata.antenna.client import get_full_service_name, get_jobs
 from trapdata.antenna.datasets import CUDAPrefetcher, get_rest_dataloader
 from trapdata.antenna.result_posting import ResultPoster
 from trapdata.antenna.schemas import AntennaTaskResult, AntennaTaskResultError
-from trapdata.api.api import CLASSIFIER_CHOICES, should_filter_detections
-from trapdata.api.models.classification import APIMothClassifier, MothClassifierBinary
-from trapdata.api.models.localization import APIMothDetector
+from trapdata.api.models.classification import APIMothClassifier
+from trapdata.api.models.localization import APIObjectDetector
+from trapdata.api.pipelines import (
+    PIPELINE_CHOICES,
+    PipelineStageRunner,
+    load_pipeline_stage_algorithm,
+)
 from trapdata.api.schemas import (
     DetectionResponse,
     PipelineResultsResponse,
@@ -25,6 +31,8 @@ from trapdata.api.schemas import (
 )
 from trapdata.common.logs import logger
 from trapdata.common.utils import log_time
+from trapdata.ml.models.base import InferenceBaseClass
+from trapdata.ml.pipeline_definition import PipelineDefinition, PipelineStage
 from trapdata.settings import Settings, read_settings
 
 MAX_PENDING_POSTS = 5  # Maximum number of concurrent result posts before blocking
@@ -87,13 +95,9 @@ def _worker_loop(gpu_id: int, pipelines: list[str]):
             f"AMI worker instance {gpu_id} pinned to GPU {gpu_id}: {torch.cuda.get_device_name(gpu_id)}"
         )
 
-    # Log the allocator config once per process; PyTorch reads these env vars
-    # at the first CUDA allocation, so this line records what took effect.
-    # The worker deliberately sets no default: ``expandable_segments:True``
-    # raises ``CUDA driver error: operation not supported`` on NVIDIA vGPU,
-    # which does not expose the virtual-memory-management driver APIs it
-    # needs. Operators can still opt in via the environment on hardware that
-    # supports it.
+    # PyTorch reads these when it first allocates GPU memory, so this records what
+    # took effect. The worker sets no default: expandable_segments:True fails with
+    # "operation not supported" on NVIDIA vGPU. See #162.
     logger.info(
         "CUDA allocator config: "
         f"PYTORCH_ALLOC_CONF={os.environ.get('PYTORCH_ALLOC_CONF', '(unset)')}, "
@@ -135,6 +139,8 @@ def _worker_loop(gpu_id: int, pipelines: list[str]):
                     exc_info=True,
                 )
                 # Continue to next job rather than crashing the worker
+            finally:
+                release_gpu_memory(f"[GPU {gpu_id}] After job {job_id}")
 
         if not any_jobs:
             logger.info(
@@ -143,234 +149,146 @@ def _worker_loop(gpu_id: int, pipelines: list[str]):
             time.sleep(SLEEP_TIME_SECONDS)
 
 
-def _is_cuda_memory_error(exc: RuntimeError) -> bool:
-    """Whether an exception is a CUDA memory-allocation failure.
-
-    Covers the caching allocator's ``torch.OutOfMemoryError`` as well as the
-    plain ``RuntimeError`` that CUDA libraries raise when their own workspace
-    allocation fails under memory pressure (for example
-    ``CUBLAS_STATUS_ALLOC_FAILED`` from a linear layer).
-    """
-    if isinstance(exc, torch.OutOfMemoryError):
-        return True
-    message = str(exc)
-    return "out of memory" in message or "ALLOC_FAILED" in message
-
-
-def _predict_in_chunks(
-    model,
-    items: torch.Tensor | list[torch.Tensor],
-) -> list:
-    """Run inference over ``items`` in chunks of ``model.batch_size``.
-
-    Caps the GPU memory peak of a forward pass. The DataLoader batch is sized
-    by ``antenna_api_batch_size``, which is a fetch/transfer concern; the
-    model's ``batch_size`` (``localization_batch_size`` for the detector)
-    reflects what fits on the GPU. Without chunking, one forward pass over an
-    entire fetch batch of full-resolution images can exhaust a GPU that is
-    shared with other worker processes.
-
-    If a chunk itself hits a CUDA memory-allocation failure (for example
-    because another process on the same GPU is spiking), the chunk size is
-    halved and the chunk retried, down to single items. The reduction lasts
-    only for the current call; the next call starts fresh from
-    ``model.batch_size``.
-
-    Args:
-        model: Inference model providing ``batch_size``, ``predict_batch``,
-            and ``post_process_batch``.
-        items: A stacked tensor, or a list of tensors. Chunks keep the same
-            form: tensor slices, or sub-lists (the detector accepts
-            variable-size image lists).
-
-    Returns:
-        Concatenated post-processed outputs, one entry per input item, in
-        input order.
-    """
-    chunk_size = max(1, int(model.batch_size))
-    results: list = []
-    i = 0
-    while i < len(items):
-        chunk = items[i : i + chunk_size]
-        try:
-            output = model.predict_batch(chunk)
-        except RuntimeError as e:
-            if not _is_cuda_memory_error(e):
-                raise
-            failed_size = len(chunk)
-            del chunk  # Release the chunk itself before clearing the cache
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-            if chunk_size == 1:
-                raise
-            chunk_size = max(1, chunk_size // 2)
-            logger.warning(
-                f"CUDA memory allocation failed on a chunk of {failed_size} items; "
-                f"retrying with chunk size {chunk_size}"
-            )
-            continue
-        results.extend(model.post_process_batch(output))
-        i += len(chunk)
-    return results
-
-
-def _classify_crops_in_chunks(
-    model,
-    detections: list[DetectionResponse],
-    image_tensors: dict[str, torch.Tensor],
-) -> tuple[list, list[int]]:
-    """Crop, transform, and classify detections in chunks of ``model.batch_size``.
-
-    Owning the whole crop lifecycle here — slice, transform, stack, forward —
-    keeps at most one chunk of crop tensors alive at a time. Building every
-    crop up front and only chunking the forward pass would allocate all crops
-    (potentially hundreds per image) before inference starts, which defeats
-    the purpose of chunking on a memory-constrained GPU.
-
-    Detections with an invalid (empty) bounding box are skipped with a
-    warning; the returned index list maps each prediction back to its
-    detection.
-
-    On a CUDA memory-allocation failure the chunk size is halved and the
-    chunk retried, down to single crops, matching ``_predict_in_chunks``.
-    The reduction lasts only for the current call.
-
-    Args:
-        model: Classifier providing ``batch_size``, ``get_transforms``,
-            ``predict_batch``, and ``post_process_batch``.
-        detections: Detections whose bounding boxes select the crops.
-        image_tensors: Source-image tensors on the inference device, keyed by
-            source image id.
-
-    Returns:
-        ``(predictions, valid_indices)`` where ``predictions[i]`` is the
-        post-processed output for ``detections[valid_indices[i]]``.
-    """
-    transforms = model.get_transforms()
-    valid_indices: list[int] = []
-    for idx, dresp in enumerate(detections):
-        bbox = dresp.bbox
-        y1, y2 = int(bbox.y1), int(bbox.y2)
-        x1, x2 = int(bbox.x1), int(bbox.x2)
-        if y1 >= y2 or x1 >= x2:
-            logger.warning(
-                f"Skipping detection {idx} with invalid bbox: "
-                f"({x1},{y1})->({x2},{y2})"
-            )
-            continue
-        valid_indices.append(idx)
-
-    chunk_size = max(1, int(model.batch_size))
-    predictions: list = []
-    pos = 0
-    while pos < len(valid_indices):
-        chunk_indices = valid_indices[pos : pos + chunk_size]
-        try:
-            crops = []
-            for idx in chunk_indices:
-                dresp = detections[idx]
-                image_tensor = image_tensors[dresp.source_image_id]
-                bbox = dresp.bbox
-                crop = image_tensor[
-                    :, int(bbox.y1) : int(bbox.y2), int(bbox.x1) : int(bbox.x2)
-                ]
-                crops.append(transforms(crop))
-            batch = torch.stack(crops)
-            del crops
-            output = model.predict_batch(batch)
-            del batch
-        except RuntimeError as e:
-            if not _is_cuda_memory_error(e):
-                raise
-            # Drop any partially built chunk tensors before clearing the cache
-            crops = batch = None
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-            if chunk_size == 1:
-                raise
-            chunk_size = max(1, chunk_size // 2)
-            logger.warning(
-                f"CUDA memory allocation failed on a chunk of {len(chunk_indices)} "
-                f"crops; retrying with chunk size {chunk_size}"
-            )
-            continue
-        predictions.extend(model.post_process_batch(output))
-        pos += len(chunk_indices)
-    return predictions, valid_indices
-
-
-def _apply_binary_classification(
-    binary_filter: "MothClassifierBinary",
-    detector_results: list[DetectionResponse],
-    image_tensors: dict[str, torch.Tensor],
-    image_detections: dict[str, list[DetectionResponse]],
-) -> tuple[list[DetectionResponse], list[DetectionResponse]]:
-    """Apply binary classification to filter moth vs non-moth detections.
-
-    Args:
-        binary_filter: The binary classifier instance
-        detector_results: List of detections from the object detector
-        image_tensors: Mapping of image IDs to tensor data
-        image_detections: Mapping to store detections by image ID
-
-    Returns:
-        Tuple of (moth_detections, non_moth_detections)
-    """
-    binary_filter.reset(detector_results)
-
-    # Crop and classify chunk by chunk so only one chunk of crop tensors is
-    # on the GPU at a time.
-    binary_out, binary_valid_indices = _classify_crops_in_chunks(
-        binary_filter, detector_results, image_tensors
+def release_gpu_memory(log_prefix: str) -> None:
+    """Return cached GPU memory to the card once a job's models and batches are
+    out of scope, so a worker idling between jobs does not hold memory that other
+    processes on the same GPU need. Logs what is still allocated and reserved."""
+    if not torch.cuda.is_available():
+        return
+    # Best guess, not measured: the job's runner or prefetcher may sit in a
+    # reference cycle, which only gc.collect() frees.
+    gc.collect()
+    torch.cuda.empty_cache()
+    mib = 1024**2
+    logger.info(
+        f"{log_prefix}: GPU memory allocated "
+        f"{torch.cuda.memory_allocated() / mib:.0f} MiB, reserved "
+        f"{torch.cuda.memory_reserved() / mib:.0f} MiB"
     )
 
-    moth_detections = []
-    non_moth_detections = []
 
-    for crop_i, idx in enumerate(binary_valid_indices):
-        dresp = detector_results[idx]
-        detection = binary_filter.update_detection_classification(
-            seconds_per_item=0,
-            image_id=dresp.source_image_id,
-            detection_idx=idx,
-            predictions=binary_out[crop_i],
+class AntennaWorkerPipelineStageRunner(PipelineStageRunner):
+    """Runs a pipeline on the Antenna worker, one batch of decoded images at a
+    time.
+
+    Each pipeline stage's algorithm is loaded once, in ``__init__``.
+    ``n_items``, ``detect_seconds`` and ``classify_seconds`` hold the last
+    batch's numbers. A loaded algorithm keeps per-call state while it runs, so
+    one instance must not run two calls at once; the worker runs one process per
+    GPU and processes batches in sequence.
+
+    Usage::
+
+        pipeline_stage_runner = AntennaWorkerPipelineStageRunner(
+            pipeline_definition=PIPELINE_CHOICES["moth_binary"],
+            pipeline_slug="moth_binary",
+        )
+        detections = pipeline_stage_runner.run_batch(images=images, image_ids=ids)
+        seconds = pipeline_stage_runner.detect_seconds
+    """
+
+    # The runner lives for a whole job, so anything stored on it stays in memory
+    # between batches. It holds only what belongs to the job: the loaded
+    # algorithms, the pipeline definition, slug and config, and timing numbers. A
+    # batch's images and detections are passed as arguments and returned, so they
+    # are freed when the batch call returns. Worker memory growth is an open
+    # concern; see #144.
+    __slots__ = ("pipeline_algorithms", "n_items", "detect_seconds", "classify_seconds")
+
+    def __init__(
+        self,
+        *,
+        pipeline_definition: PipelineDefinition,
+        pipeline_slug: str,
+    ) -> None:
+        super().__init__(
+            pipeline_definition=pipeline_definition, pipeline_slug=pipeline_slug
+        )
+        # Keyed by algorithm class; PipelineDefinition keeps algorithm keys, and
+        # so classes, unique within a pipeline.
+        self.pipeline_algorithms: dict[
+            type[InferenceBaseClass], APIObjectDetector | APIMothClassifier
+        ] = {
+            pipeline_stage.algorithm: load_pipeline_stage_algorithm(
+                pipeline_stage=pipeline_stage
+            )
+            for pipeline_stage in pipeline_definition.stages
+        }
+        self.n_items = 0
+        self.detect_seconds = 0.0
+        self.classify_seconds = 0.0
+
+    def run_batch(
+        self, *, images: list[torch.Tensor], image_ids: list[str]
+    ) -> list[DetectionResponse]:
+        """Run every pipeline stage on one batch of images and return the
+        detections to report. Each image is a CHW float tensor with values from 0
+        to 1, and ``image_ids[i]`` names ``images[i]``. Image ids must be
+        unique, because the images are keyed by id and a repeated id would
+        silently drop an image; a repeated id raises ValueError."""
+        duplicate_image_ids = [
+            image_id for image_id, count in Counter(image_ids).items() if count > 1
+        ]
+        if duplicate_image_ids:
+            raise ValueError(
+                f"Each image in a batch needs its own id; repeated ids: "
+                f"{duplicate_image_ids}"
+            )
+        self.n_items = 0
+        self.detect_seconds = 0.0
+        self.classify_seconds = 0.0
+        return self.run_pipeline_stages(
+            image_tensors=dict(zip(image_ids, images, strict=True))
         )
 
-        # Separate moth from non-moth detections
-        for classification in detection.classifications:
-            if classification.classification == binary_filter.positive_binary_label:
-                moth_detections.append(detection)
-            elif classification.classification == binary_filter.negative_binary_label:
-                non_moth_detections.append(detection)
-                image_detections[detection.source_image_id].append(detection)
-            break
-
-    return moth_detections, non_moth_detections
+    def run_pipeline_stage(
+        self,
+        *,
+        pipeline_stage: PipelineStage,
+        detections: list[DetectionResponse],
+        image_tensors: dict[str, torch.Tensor] | None = None,
+    ) -> list[DetectionResponse]:
+        if image_tensors is None:
+            raise ValueError(
+                "The worker runs pipeline stages on images held in memory; "
+                "pass image_tensors, or call run_batch."
+            )
+        algorithm = self.pipeline_algorithms[pipeline_stage.algorithm]
+        started = time.perf_counter()
+        if pipeline_stage.is_detector:
+            assert isinstance(algorithm, APIObjectDetector)
+            processed_detections = algorithm.detect(
+                images=list(image_tensors.values()), image_ids=list(image_tensors)
+            )
+            self.n_items = len(image_tensors)
+            self.detect_seconds += time.perf_counter() - started
+        else:
+            assert isinstance(algorithm, APIMothClassifier)
+            processed_detections = algorithm.classify(
+                detections=detections, image_tensors=image_tensors
+            )
+            self.classify_seconds += time.perf_counter() - started
+        return processed_detections
 
 
 def _process_batch(
     batch: dict,
     batch_num: int,
-    detector: APIMothDetector,
-    classifier,
-    pipeline: str,
-    binary_filter: "MothClassifierBinary | None",
-    use_binary_filter: bool,
+    pipeline_stage_runner: AntennaWorkerPipelineStageRunner,
 ) -> tuple[int, int, list[AntennaTaskResult], float, float]:
-    """Process a single batch of images through detection and classification.
+    """Process a single batch of images through the pipeline stages that
+    ``pipeline_stage_runner`` runs, the same loop the /process path uses.
 
-    All large intermediates (image_tensors, crops, image_detections) are local
-    to this function and freed by Python's reference counting when it returns,
-    preventing memory accumulation across batches.
+    The batch's images and detections are held only in local variables here, in
+    the runner's ``run_batch`` and in each algorithm's ``detect`` or
+    ``classify`` call, which clears its per-call state when it ends. Nothing
+    that lives for the whole job keeps a reference to them after this function
+    returns.
 
     Args:
         batch: Dictionary with images, image_ids, reply_subjects, image_urls, failed_items
         batch_num: 0-based batch index (for logging)
-        detector: APIMothDetector instance (reset before call)
-        classifier: Terminal species classifier instance
-        pipeline: Pipeline slug for response payload
-        binary_filter: Binary moth/non-moth classifier, or None
-        use_binary_filter: Whether to run binary classification step
+        pipeline_stage_runner: The job's runner, with every algorithm loaded
 
     Returns:
         (n_items, n_detections, batch_results, detect_time, classify_time)
@@ -396,75 +314,24 @@ def _process_batch(
 
         batch_start_time = datetime.datetime.now()
 
-        # Each output item is the list of bounding boxes kept for one image.
-        # Chunked so the detector's forward-pass memory peak is bounded by
-        # localization_batch_size, not by the (larger) API fetch batch.
-        batch_output = []
-        if len(images) > 0:
-            batch_output = _predict_in_chunks(detector, images)
-
-        n_items = len(batch_output)
-
         # Convert image_ids to list if needed
         if isinstance(image_ids, (np.ndarray, torch.Tensor)):
             image_ids = image_ids.tolist()
 
-        # TODO CGJS: Add seconds per item calculation for both detector and classifier
-        detector.save_results(
-            item_ids=image_ids,
-            batch_output=batch_output,
-            seconds_per_item=0,
+        detections_to_return = pipeline_stage_runner.run_batch(
+            images=images, image_ids=image_ids
         )
-        detect_time = (datetime.datetime.now() - batch_start_time).total_seconds()
+        n_items = pipeline_stage_runner.n_items
+        detect_time = pipeline_stage_runner.detect_seconds
+        classify_time = pipeline_stage_runner.classify_seconds
 
-        # Group detections by image_id
+        # Group the returned detections by image for posting.
         image_detections: dict[str, list[DetectionResponse]] = {
             img_id: [] for img_id in image_ids
         }
-        image_tensors = dict(zip(image_ids, images, strict=True))
-
-        # Apply binary classification filter if needed
-        detector_results = detector.results
-
-        if use_binary_filter:
-            assert binary_filter is not None, "Binary filter not initialized"
-            (
-                detections_for_terminal_classifier,
-                detections_to_return,
-            ) = _apply_binary_classification(
-                binary_filter,
-                detector_results,
-                image_tensors,
-                image_detections,
-            )
-        else:
-            detections_for_terminal_classifier = detector_results
-            detections_to_return = []
-
-        # Run terminal classifier on filtered detections. Cropping and
-        # inference are interleaved chunk by chunk so only one chunk of crop
-        # tensors is on the GPU at a time.
-        classifier.reset(detections_for_terminal_classifier)
-
-        n_detections = 0
-        classify_start = datetime.datetime.now()
-        classifier_out, valid_indices = _classify_crops_in_chunks(
-            classifier, detections_for_terminal_classifier, image_tensors
-        )
-        for crop_i, idx in enumerate(valid_indices):
-            dresp = detections_for_terminal_classifier[idx]
-            detection = classifier.update_detection_classification(
-                seconds_per_item=0,
-                image_id=dresp.source_image_id,
-                detection_idx=idx,
-                predictions=classifier_out[crop_i],
-            )
-            image_detections[dresp.source_image_id].append(detection)
-            n_detections += 1
-
-        classify_time = (datetime.datetime.now() - classify_start).total_seconds()
-        # Count non-moth detections returned from binary filter
-        n_detections += len(detections_to_return)
+        for detection in detections_to_return:
+            image_detections[detection.source_image_id].append(detection)
+        n_detections = len(detections_to_return)
 
         # Calculate batch processing time
         batch_end_time = datetime.datetime.now()
@@ -476,7 +343,7 @@ def _process_batch(
         ):
             source_image = SourceImageResponse(id=image_id, url=image_url)
             pipeline_response = PipelineResultsResponse(
-                pipeline=pipeline,
+                pipeline=pipeline_stage_runner.pipeline_slug,
                 source_images=[source_image],
                 detections=image_detections[image_id],
                 total_time=batch_elapsed / len(image_ids),
@@ -525,40 +392,6 @@ def _process_batch(
     return n_items, n_detections, batch_results, detect_time, classify_time
 
 
-def _init_job_models(
-    classifier_class: type,
-    use_binary_filter: bool,
-    settings: Settings,
-) -> tuple[APIMothClassifier, APIMothDetector, MothClassifierBinary | None]:
-    """Instantiate the models for one job, sized for chunked GPU inference.
-
-    The GPU batch-size settings are applied here, mirroring the synchronous
-    API path in ``trapdata/api/api.py``: the detector processes
-    full-resolution images in chunks of ``localization_batch_size`` and the
-    classifiers process crops in chunks of ``classification_batch_size``
-    (see ``_predict_in_chunks``).
-
-    Returns:
-        ``(classifier, detector, binary_filter)``; ``binary_filter`` is None
-        when the pipeline does not use the moth/non-moth filter.
-    """
-    classifier = classifier_class(
-        source_images=[],
-        detections=[],
-        batch_size=settings.classification_batch_size,
-    )
-    detector = APIMothDetector([], batch_size=settings.localization_batch_size)
-    binary_filter = None
-    if use_binary_filter:
-        binary_filter = MothClassifierBinary(
-            source_images=[],
-            detections=[],
-            terminal=False,
-            batch_size=settings.classification_batch_size,
-        )
-    return classifier, detector, binary_filter
-
-
 @torch.no_grad()
 def _process_job(
     pipeline: str,
@@ -584,13 +417,8 @@ def _process_job(
         job_id=job_id,
         settings=settings,
     )
-    classifier = None
-    detector = None
-
-    # Check if binary filtering is needed once for the entire job
-    classifier_class = CLASSIFIER_CHOICES[pipeline]
-    use_binary_filter = should_filter_detections(classifier_class)
-    binary_filter = None
+    pipeline_stage_runner: AntennaWorkerPipelineStageRunner | None = None
+    pipeline_definition = PIPELINE_CHOICES[pipeline]
 
     if device is None:
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -624,33 +452,22 @@ def _process_job(
                 logger.warning(f"Batch {i + 1} is empty, skipping")
                 continue
 
-            # Defer instantiation of poster, detector and classifiers until we have data
-            if not classifier:
-                classifier, detector, binary_filter = _init_job_models(
-                    classifier_class, use_binary_filter, settings
+            # Defer loading the poster and the algorithms until there is data, so
+            # an empty job loads no model weights. Each algorithm is loaded once
+            # here, then reused across batches.
+            if pipeline_stage_runner is None:
+                pipeline_stage_runner = AntennaWorkerPipelineStageRunner(
+                    pipeline_definition=pipeline_definition, pipeline_slug=pipeline
                 )
-                result_poster = ResultPoster(
-                    max_pending=MAX_PENDING_POSTS,
-                    max_post_bytes=settings.antenna_result_post_max_bytes,
-                )
+                result_poster = ResultPoster(max_pending=MAX_PENDING_POSTS)
 
-            assert detector is not None, "Detector not initialized"
-            assert classifier is not None, "Classifier not initialized"
             assert result_poster is not None, "ResultPoster not initialized"
-            assert not (
-                use_binary_filter and binary_filter is None
-            ), "Binary filter not initialized"
-            detector.reset([])
             did_work = True
 
             n_items, n_detections, batch_results, det_time, cls_time = _process_batch(
-                batch,
-                i,
-                detector,
-                classifier,
-                pipeline,
-                binary_filter,
-                use_binary_filter,
+                batch=batch,
+                batch_num=i,
+                pipeline_stage_runner=pipeline_stage_runner,
             )
             items += n_items
             total_detections += n_detections
@@ -666,7 +483,7 @@ def _process_job(
             )
             batch_total, t_total = t_total()
             logger.info(
-                f"Batch {i + 1}: {batch_total / max(n_items, 1):.2f}s/image, "
+                f"Batch {i + 1}: {batch_total/max(n_items, 1):.2f}s/image, "
                 f"Classification time: {cls_time:.2f}s, Detection time: {det_time:.2f}s, "
                 f"Load time: {load_time:.2f}s"
             )
@@ -699,15 +516,3 @@ def _process_job(
     finally:
         if result_poster:
             result_poster.shutdown()
-        # Release per-job GPU state: drop the references that keep model
-        # weights and prefetched batches alive, then return the freed blocks
-        # to the driver. Without the empty_cache() call, a process idling
-        # between jobs keeps its peak reserved memory cached, and other
-        # worker processes sharing the same GPU cannot use it.
-        if isinstance(batch_source, CUDAPrefetcher):
-            # The prefetcher's buffered next batch is a full set of images on
-            # the GPU; clear it explicitly rather than relying on the del.
-            batch_source.next_batch = None
-        del classifier, detector, binary_filter, batch_source, loader
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()

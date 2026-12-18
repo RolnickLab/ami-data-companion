@@ -38,9 +38,9 @@ def save_detected_objects(
             data["source_image"] = (
                 settings.api_base_url + f"captures/{source_image_id}/"
             )
-            data[
-                "detection_algorithm_id"
-            ] = 2  # https://api.dev.insectai.org/api/v2/ml/algorithms/2/
+            data["detection_algorithm_id"] = (
+                2  # https://api.dev.insectai.org/api/v2/ml/algorithms/2/
+            )
             resp = get_session().post(settings.api_base_url + path, json=data)
             resp.raise_for_status()
             data = resp.json()

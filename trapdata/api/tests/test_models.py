@@ -9,8 +9,10 @@ from unittest import TestCase
 
 import PIL.Image
 import pytest
+import torch
 
 from trapdata.api.models.classification import (
+    APIMothClassifier,
     MothClassifierBinary,
     MothClassifierQuebecVermont,
 )
@@ -21,6 +23,7 @@ from trapdata.api.schemas import (
     DetectionResponse,
     SourceImage,
 )
+from trapdata.api.tests.image_server import StaticFileTestServer
 from trapdata.common.filemanagement import find_images
 from trapdata.tests import TEST_IMAGES_BASE_PATH
 
@@ -260,19 +263,30 @@ class TestSourceImageSchema(TestCase):
         img.close()
 
     def test_url(self):
-        # Don't trust placeholder image services
-        # Don't trust placeholder image services
-        url = (
-            "https://upload.wikimedia.org/wikipedia/en/thumb/8/80/"
-            "Wikipedia-logo-v2.svg/103px-Wikipedia-logo-v2.svg.png"
-        )
-        source_image = SourceImage(id="1", url=url)
-        self.assertEqual(source_image.url, url)
-        img = source_image.open()
-        self.assertIsNotNone(img)
-        assert img is not None
-        self.assertEqual(img.size, (103, 94))
-        img.close()
+        """
+        A source image created from a URL downloads the image and reads its size.
+
+        The image is served by a local HTTP server rather than fetched from the
+        public internet, so the test does not break when a third-party host
+        becomes unreachable or changes which image sizes it will serve. The
+        dimensions are deliberately unequal so the assertion would catch a
+        mixed-up or placeholder image rather than only a failed download.
+        """
+        image_size = (103, 94)
+        with tempfile.TemporaryDirectory() as served_dir:
+            filename = "source-image.png"
+            PIL.Image.new("RGB", image_size, color="blue").save(  # type: ignore
+                pathlib.Path(served_dir) / filename
+            )
+            with StaticFileTestServer(served_dir) as file_server:
+                url = file_server.get_url(filename)
+                source_image = SourceImage(id="1", url=url)
+                self.assertEqual(source_image.url, url)
+                img = source_image.open()
+                self.assertIsNotNone(img)
+                assert img is not None
+                self.assertEqual(img.size, image_size)
+                img.close()
 
     def test_bad_base64(self):
         base64_string = "happy birthday"
@@ -297,3 +311,147 @@ class TestSourceImageSchema(TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class _ChunkRecordingClassifier(APIMothClassifier):
+    """A classifier that loads no weights. Each crop is one pixel whose value
+    names its column, and that value is the crop's label."""
+
+    name = "Chunk recording classifier"
+
+    def __init__(self, batch_size: int = 4, out_of_memory_above: int | None = None):
+        self.batch_size = batch_size
+        # Chunks larger than this raise a CUDA out-of-memory error.
+        self.out_of_memory_above = out_of_memory_above
+        self.batch_sizes: list[int] = []
+        self.labels_by_detection_idx: dict[int, int] = {}
+
+    def get_key(self) -> str:
+        return "chunk_recording_classifier"
+
+    def reset(self, detections):
+        self.detections = list(detections)
+
+    def get_transforms(self):
+        return lambda crop: crop.reshape(-1)[:1]
+
+    def predict_batch(self, batch):
+        self.batch_sizes.append(len(batch))
+        if (
+            self.out_of_memory_above is not None
+            and len(batch) > self.out_of_memory_above
+        ):
+            raise torch.OutOfMemoryError(
+                "CUDA out of memory. Tried to allocate 426 MiB"
+            )
+        return batch[:, 0]
+
+    def post_process_batch(self, output):
+        return [int(value) for value in output]
+
+    def update_detection_classification(
+        self, seconds_per_item, image_id, detection_idx, predictions
+    ):
+        self.labels_by_detection_idx[detection_idx] = predictions
+
+
+def test_classifiers_give_the_same_labels_when_crops_are_chunked():
+    """A detector can return thousands of boxes per image, so classify() works
+    in chunks of crops. The model must never see more than one chunk, and every
+    detection must get the label it gets when all crops go at once, including
+    when a box that cannot be cropped sits between the others."""
+    n_boxes = 11
+    image = torch.arange(n_boxes, dtype=torch.float32).repeat(3, 1, 1)  # (3, 1, 11)
+    detections = [
+        DetectionResponse(
+            source_image_id="img",
+            # Box 5 has no width, so it cannot be cropped.
+            bbox=BoundingBox(x1=x, y1=0, x2=x if x == 5 else x + 1, y2=1),
+            algorithm=AlgorithmReference(name="detector", key="detector"),
+            timestamp=datetime.datetime.now(),
+        )
+        for x in range(n_boxes)
+    ]
+
+    def classify_with_chunk_size(chunk_size: int) -> _ChunkRecordingClassifier:
+        classifier = _ChunkRecordingClassifier(batch_size=chunk_size)
+        classifier.classify(detections=detections, image_tensors={"img": image})
+        return classifier
+
+    whole = classify_with_chunk_size(chunk_size=1000)
+    chunked = classify_with_chunk_size(chunk_size=4)
+
+    assert whole.batch_sizes == [n_boxes - 1]
+    assert max(chunked.batch_sizes) <= 4
+    assert sum(chunked.batch_sizes) == n_boxes - 1
+    assert chunked.labels_by_detection_idx == whole.labels_by_detection_idx
+    assert list(chunked.labels_by_detection_idx.items()) == [
+        (x, x) for x in range(n_boxes) if x != 5
+    ]
+
+
+def _one_pixel_detections(n_boxes: int) -> tuple[torch.Tensor, list[DetectionResponse]]:
+    image = torch.arange(n_boxes, dtype=torch.float32).repeat(3, 1, 1)
+    detections = [
+        DetectionResponse(
+            source_image_id="img",
+            bbox=BoundingBox(x1=x, y1=0, x2=x + 1, y2=1),
+            algorithm=AlgorithmReference(name="detector", key="detector"),
+            timestamp=datetime.datetime.now(),
+        )
+        for x in range(n_boxes)
+    ]
+    return image, detections
+
+
+def test_classifier_halves_its_chunks_when_gpu_memory_runs_out():
+    """A chunk that fails to allocate GPU memory is retried at half the size, and
+    every detection still gets its own label, in order."""
+    image, detections = _one_pixel_detections(10)
+    classifier = _ChunkRecordingClassifier(batch_size=8, out_of_memory_above=2)
+
+    classifier.classify(detections=detections, image_tensors={"img": image})
+
+    # 8 fails, 4 fails, then 2 at a time for the rest of the call.
+    assert classifier.batch_sizes == [8, 4, 2, 2, 2, 2, 2]
+    assert classifier.labels_by_detection_idx == {x: x for x in range(10)}
+
+
+def test_classifier_raises_when_one_crop_does_not_fit():
+    image, detections = _one_pixel_detections(3)
+    classifier = _ChunkRecordingClassifier(batch_size=2, out_of_memory_above=0)
+
+    with pytest.raises(torch.OutOfMemoryError):
+        classifier.classify(detections=detections, image_tensors={"img": image})
+    assert classifier.batch_sizes == [2, 1]
+
+
+def test_classifier_does_not_retry_other_errors():
+    image, detections = _one_pixel_detections(3)
+    classifier = _ChunkRecordingClassifier(batch_size=2)
+    classifier.predict_batch = lambda batch: (_ for _ in ()).throw(
+        RuntimeError("shape mismatch")
+    )
+
+    with pytest.raises(RuntimeError, match="shape mismatch"):
+        classifier.classify(detections=detections, image_tensors={"img": image})
+
+
+def test_detector_runs_batch_size_images_per_forward_pass():
+    """The worker hands the detector a whole fetch batch; it runs
+    localization_batch_size images at a time."""
+    detector = APIMothDetector.__new__(APIMothDetector)
+    detector.batch_size = 2
+    detector.name = "Stub detector"
+    forward_pass_sizes = []
+
+    def predict_batch(images):
+        forward_pass_sizes.append(len(images))
+        return [[] for _ in images]
+
+    detector.predict_batch = predict_batch
+    detector.post_process_batch = lambda output: output
+    detector.save_results = lambda item_ids, batch_output, seconds_per_item: None
+    detector.detect(images=[torch.zeros(3, 4, 4)] * 5, image_ids=list("abcde"))
+
+    assert forward_pass_sizes == [2, 2, 1]
