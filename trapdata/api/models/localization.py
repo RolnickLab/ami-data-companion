@@ -91,10 +91,9 @@ class APIObjectDetector(APIInferenceBaseClass):
         """
         self.results = []
         try:
-            batch_output = []
-            if len(images) > 0:
-                batch_output = self.predict_batch(images)
-            batch_output = list(self.post_process_batch(batch_output))
+            # localization_batch_size full-size images per forward pass, not the
+            # whole fetch batch, so the GPU memory peak is bounded. See #162.
+            batch_output = self.predict_in_chunks(images)
             # TODO CGJS: Add seconds per item calculation for both detector and classifier
             self.save_results(
                 item_ids=image_ids, batch_output=batch_output, seconds_per_item=0

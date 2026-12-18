@@ -29,11 +29,6 @@ from ..schemas import (
 )
 from .base import APIInferenceBaseClass
 
-# Most crops a classifier transforms, stacks and classifies at once in
-# classify(). A detector can return hundreds of boxes per image, and stacking
-# every crop of a batch of images into one tensor can exhaust memory.
-CROP_CHUNK_SIZE = 256
-
 
 class APIMothClassifier(
     APIInferenceBaseClass,
@@ -198,9 +193,9 @@ class APIMothClassifier(
         values from 0 to 1. Each label is attached to its detection in place. A
         detection whose box has zero width or height in pixels cannot be cropped;
         it is logged and left out of the returned list, so it is not returned as a
-        bare box. Crops are transformed and classified ``CROP_CHUNK_SIZE`` at a
-        time, so the memory for transformed crops does not grow with the number of
-        detections.
+        bare box. Crops are transformed and classified ``batch_size`` at a time
+        (``predict_in_chunks``), so the memory for transformed crops does not grow
+        with the number of detections.
         Returns the detections it classified. The per-call state on the
         classifier is cleared when the call ends, also when it raises, so a
         classifier loaded for a whole job does not keep a batch alive. Callers
@@ -235,23 +230,19 @@ class APIMothClassifier(
                 crops.append(image_tensor[:, y1:y2, x1:x2])
                 valid_indices.append(idx)
 
-            for start in range(0, len(crops), CROP_CHUNK_SIZE):
-                chunk = torch.stack(
-                    [
-                        transforms(crop)
-                        for crop in crops[start : start + CROP_CHUNK_SIZE]
-                    ]
+            predictions_by_crop = self.predict_in_chunks(
+                crops,
+                prepare=lambda chunk: torch.stack([transforms(c) for c in chunk]),
+            )
+            for idx, predictions in zip(
+                valid_indices, predictions_by_crop, strict=True
+            ):
+                self.update_detection_classification(
+                    seconds_per_item=0,
+                    image_id=self.detections[idx].source_image_id,
+                    detection_idx=idx,
+                    predictions=predictions,
                 )
-                predictions_batch = self.post_process_batch(self.predict_batch(chunk))
-                for idx, predictions in zip(
-                    valid_indices[start : start + CROP_CHUNK_SIZE], predictions_batch
-                ):
-                    self.update_detection_classification(
-                        seconds_per_item=0,
-                        image_id=self.detections[idx].source_image_id,
-                        detection_idx=idx,
-                        predictions=predictions,
-                    )
 
             return [self.detections[idx] for idx in valid_indices]
         finally:

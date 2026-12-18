@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import datetime
+import gc
+import os
 import time
 from collections import Counter
 from collections.abc import Callable
@@ -93,6 +95,15 @@ def _worker_loop(gpu_id: int, pipelines: list[str]):
             f"AMI worker instance {gpu_id} pinned to GPU {gpu_id}: {torch.cuda.get_device_name(gpu_id)}"
         )
 
+    # PyTorch reads these when it first allocates GPU memory, so this records what
+    # took effect. The worker sets no default: expandable_segments:True fails with
+    # "operation not supported" on NVIDIA vGPU. See #162.
+    logger.info(
+        "CUDA allocator config: "
+        f"PYTORCH_ALLOC_CONF={os.environ.get('PYTORCH_ALLOC_CONF', '(unset)')}, "
+        f"PYTORCH_CUDA_ALLOC_CONF={os.environ.get('PYTORCH_CUDA_ALLOC_CONF', '(unset)')}"
+    )
+
     # Build full service name with hostname
     full_service_name = get_full_service_name(settings.antenna_service_name)
     logger.info(f"Running worker as: {full_service_name}")
@@ -128,12 +139,32 @@ def _worker_loop(gpu_id: int, pipelines: list[str]):
                     exc_info=True,
                 )
                 # Continue to next job rather than crashing the worker
+            finally:
+                release_gpu_memory(f"[GPU {gpu_id}] After job {job_id}")
 
         if not any_jobs:
             logger.info(
                 f"[GPU {gpu_id}] No jobs found, sleeping for {SLEEP_TIME_SECONDS} seconds"
             )
             time.sleep(SLEEP_TIME_SECONDS)
+
+
+def release_gpu_memory(log_prefix: str) -> None:
+    """Return cached GPU memory to the card once a job's models and batches are
+    out of scope, so a worker idling between jobs does not hold memory that other
+    processes on the same GPU need. Logs what is still allocated and reserved."""
+    if not torch.cuda.is_available():
+        return
+    # Best guess, not measured: the job's runner or prefetcher may sit in a
+    # reference cycle, which only gc.collect() frees.
+    gc.collect()
+    torch.cuda.empty_cache()
+    mib = 1024**2
+    logger.info(
+        f"{log_prefix}: GPU memory allocated "
+        f"{torch.cuda.memory_allocated() / mib:.0f} MiB, reserved "
+        f"{torch.cuda.memory_reserved() / mib:.0f} MiB"
+    )
 
 
 class AntennaWorkerPipelineStageRunner(PipelineStageRunner):
