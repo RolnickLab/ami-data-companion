@@ -11,7 +11,6 @@ import PIL.Image
 import pytest
 import torch
 
-from trapdata.api.models import classification as api_classification_models
 from trapdata.api.models.classification import (
     APIMothClassifier,
     MothClassifierBinary,
@@ -318,7 +317,12 @@ class _ChunkRecordingClassifier(APIMothClassifier):
     """A classifier that loads no weights. Each crop is one pixel whose value
     names its column, and that value is the crop's label."""
 
-    def __init__(self):
+    name = "Chunk recording classifier"
+
+    def __init__(self, batch_size: int = 4, out_of_memory_above: int | None = None):
+        self.batch_size = batch_size
+        # Chunks larger than this raise a CUDA out-of-memory error.
+        self.out_of_memory_above = out_of_memory_above
         self.batch_sizes: list[int] = []
         self.labels_by_detection_idx: dict[int, int] = {}
 
@@ -333,6 +337,13 @@ class _ChunkRecordingClassifier(APIMothClassifier):
 
     def predict_batch(self, batch):
         self.batch_sizes.append(len(batch))
+        if (
+            self.out_of_memory_above is not None
+            and len(batch) > self.out_of_memory_above
+        ):
+            raise torch.OutOfMemoryError(
+                "CUDA out of memory. Tried to allocate 426 MiB"
+            )
         return batch[:, 0]
 
     def post_process_batch(self, output):
@@ -344,7 +355,7 @@ class _ChunkRecordingClassifier(APIMothClassifier):
         self.labels_by_detection_idx[detection_idx] = predictions
 
 
-def test_classifiers_give_the_same_labels_when_crops_are_chunked(monkeypatch):
+def test_classifiers_give_the_same_labels_when_crops_are_chunked():
     """A detector can return thousands of boxes per image, so classify() works
     in chunks of crops. The model must never see more than one chunk, and every
     detection must get the label it gets when all crops go at once, including
@@ -363,8 +374,7 @@ def test_classifiers_give_the_same_labels_when_crops_are_chunked(monkeypatch):
     ]
 
     def classify_with_chunk_size(chunk_size: int) -> _ChunkRecordingClassifier:
-        monkeypatch.setattr(api_classification_models, "CROP_CHUNK_SIZE", chunk_size)
-        classifier = _ChunkRecordingClassifier()
+        classifier = _ChunkRecordingClassifier(batch_size=chunk_size)
         classifier.classify(detections=detections, image_tensors={"img": image})
         return classifier
 
@@ -378,3 +388,70 @@ def test_classifiers_give_the_same_labels_when_crops_are_chunked(monkeypatch):
     assert list(chunked.labels_by_detection_idx.items()) == [
         (x, x) for x in range(n_boxes) if x != 5
     ]
+
+
+def _one_pixel_detections(n_boxes: int) -> tuple[torch.Tensor, list[DetectionResponse]]:
+    image = torch.arange(n_boxes, dtype=torch.float32).repeat(3, 1, 1)
+    detections = [
+        DetectionResponse(
+            source_image_id="img",
+            bbox=BoundingBox(x1=x, y1=0, x2=x + 1, y2=1),
+            algorithm=AlgorithmReference(name="detector", key="detector"),
+            timestamp=datetime.datetime.now(),
+        )
+        for x in range(n_boxes)
+    ]
+    return image, detections
+
+
+def test_classifier_halves_its_chunks_when_gpu_memory_runs_out():
+    """A chunk that fails to allocate GPU memory is retried at half the size, and
+    every detection still gets its own label, in order."""
+    image, detections = _one_pixel_detections(10)
+    classifier = _ChunkRecordingClassifier(batch_size=8, out_of_memory_above=2)
+
+    classifier.classify(detections=detections, image_tensors={"img": image})
+
+    # 8 fails, 4 fails, then 2 at a time for the rest of the call.
+    assert classifier.batch_sizes == [8, 4, 2, 2, 2, 2, 2]
+    assert classifier.labels_by_detection_idx == {x: x for x in range(10)}
+
+
+def test_classifier_raises_when_one_crop_does_not_fit():
+    image, detections = _one_pixel_detections(3)
+    classifier = _ChunkRecordingClassifier(batch_size=2, out_of_memory_above=0)
+
+    with pytest.raises(torch.OutOfMemoryError):
+        classifier.classify(detections=detections, image_tensors={"img": image})
+    assert classifier.batch_sizes == [2, 1]
+
+
+def test_classifier_does_not_retry_other_errors():
+    image, detections = _one_pixel_detections(3)
+    classifier = _ChunkRecordingClassifier(batch_size=2)
+    classifier.predict_batch = lambda batch: (_ for _ in ()).throw(
+        RuntimeError("shape mismatch")
+    )
+
+    with pytest.raises(RuntimeError, match="shape mismatch"):
+        classifier.classify(detections=detections, image_tensors={"img": image})
+
+
+def test_detector_runs_batch_size_images_per_forward_pass():
+    """The worker hands the detector a whole fetch batch; it runs
+    localization_batch_size images at a time."""
+    detector = APIMothDetector.__new__(APIMothDetector)
+    detector.batch_size = 2
+    detector.name = "Stub detector"
+    forward_pass_sizes = []
+
+    def predict_batch(images):
+        forward_pass_sizes.append(len(images))
+        return [[] for _ in images]
+
+    detector.predict_batch = predict_batch
+    detector.post_process_batch = lambda output: output
+    detector.save_results = lambda item_ids, batch_output, seconds_per_item: None
+    detector.detect(images=[torch.zeros(3, 4, 4)] * 5, image_ids=list("abcde"))
+
+    assert forward_pass_sizes == [2, 2, 1]

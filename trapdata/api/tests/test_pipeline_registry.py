@@ -199,6 +199,20 @@ def test_each_detection_keeps_its_own_labels():
     assert rejected.scores == [1.0]
 
 
+def test_loaded_classifiers_use_the_classification_batch_size(monkeypatch):
+    """The worker and /info load classifiers through one loader, which sizes
+    their forward passes from AMI_CLASSIFICATION_BATCH_SIZE."""
+    monkeypatch.setattr(pipelines.settings, "classification_batch_size", 7)
+    terminal_algorithm = stub_terminal({})
+    pipeline_definition = stub_pipeline_definition(
+        stub_filter("filter", {}), terminal_algorithm
+    )
+
+    pipelines.load_pipeline_stage_algorithm(pipeline_definition.stages[-1])
+
+    assert terminal_algorithm.received_init_kwargs["batch_size"] == 7
+
+
 def test_filter_leaves_out_detections_it_did_not_classify():
     """A detection the filter did not label (its crop's image could not be
     opened) is neither passed on nor returned, as for the binary moth filter."""

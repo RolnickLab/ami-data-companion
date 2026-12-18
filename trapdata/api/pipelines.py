@@ -3,7 +3,6 @@ Which pipelines this service offers and how one runs. The API server and the Ant
 worker both run pipelines through the code here.
 """
 
-
 import torch
 
 from ..common.logs import logger
@@ -265,11 +264,20 @@ def load_pipeline_stage_algorithm(
     pipeline_stage: PipelineStage,
 ) -> APIObjectDetector | APIMothClassifier:
     """Load a pipeline stage's algorithm with no images, as /info and the worker
-    do before any images arrive. Loading reads the algorithm's weights."""
+    do before any images arrive. Loading reads the algorithm's weights.
+
+    Detectors run ``localization_batch_size`` images and classifiers
+    ``classification_batch_size`` crops per forward pass, as on the /process path.
+    """
     if pipeline_stage.is_detector:
-        return pipeline_stage.algorithm(source_images=[])
+        return pipeline_stage.algorithm(
+            source_images=[], batch_size=settings.localization_batch_size
+        )
     return pipeline_stage.algorithm(
-        source_images=[], detections=[], terminal=pipeline_stage.terminal
+        source_images=[],
+        detections=[],
+        terminal=pipeline_stage.terminal,
+        batch_size=settings.classification_batch_size,
     )
 
 
