@@ -15,6 +15,7 @@ The tests pin these rules:
 * the /process path and the worker run pipeline stages with the same result.
 """
 
+import pydantic
 import pytest
 import torch
 
@@ -197,6 +198,39 @@ def test_each_detection_keeps_its_own_labels():
     assert by_id["d4"] == {"filter": ("pass", False), "species": ("Species E", True)}
     [rejected] = next(d for d in returned if d.source_image_id == "d1").classifications
     assert rejected.scores == [1.0]
+
+
+@pytest.mark.parametrize(
+    "config, expected_scores, expected_logits",
+    [
+        (PipelineConfigRequest(include_scores=False), [], [0.0]),
+        (PipelineConfigRequest(include_logits=False), [1.0], []),
+    ],
+)
+def test_request_can_leave_out_one_per_class_array(
+    config, expected_scores, expected_logits
+):
+    """A request can leave out scores or logits. Filters still route by label."""
+    filter_algorithm = stub_filter("filter", {"d0": "pass", "d1": "reject"})
+    terminal_algorithm = stub_terminal({"d0": "Species A"})
+
+    returned = _run_like_process(
+        stub_pipeline_definition(filter_algorithm, terminal_algorithm),
+        ["d0", "d1"],
+        config=config,
+    )
+
+    by_id = {d.source_image_id: labels_by_algorithm_key(d) for d in returned}
+    assert by_id["d0"] == {"filter": ("pass", False), "species": ("Species A", True)}
+    assert by_id["d1"] == {"filter": ("reject", False)}
+    for classification in (c for d in returned for c in d.classifications):
+        assert classification.scores == expected_scores
+        assert classification.logits == expected_logits
+
+
+def test_request_cannot_leave_out_both_per_class_arrays():
+    with pytest.raises(pydantic.ValidationError):
+        PipelineConfigRequest(include_scores=False, include_logits=False)
 
 
 def test_filter_leaves_out_detections_it_did_not_classify():

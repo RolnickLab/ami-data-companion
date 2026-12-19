@@ -239,6 +239,23 @@ class PipelineConfigRequest(pydantic.BaseModel):
         description="Example of a configuration parameter for a pipeline.",
         examples=[3],
     )
+    include_scores: bool = pydantic.Field(
+        default=True,
+        description="Send each classification's per-class scores.",
+    )
+    include_logits: bool = pydantic.Field(
+        default=True,
+        description="Send each classification's per-class logits.",
+    )
+
+    @pydantic.model_validator(mode="after")
+    def keep_some_per_class_output(self) -> "PipelineConfigRequest":
+        if not (self.include_scores or self.include_logits):
+            raise ValueError(
+                "include_scores and include_logits cannot both be false: each "
+                "classification would carry no per-class output"
+            )
+        return self
 
 
 class PipelineRequest(pydantic.BaseModel):
