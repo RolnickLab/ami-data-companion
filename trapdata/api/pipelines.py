@@ -3,6 +3,7 @@ Which pipelines this service offers and how one runs. The API server and the Ant
 worker both run pipelines through the code here.
 """
 
+
 import torch
 
 from ..common.logs import logger
@@ -464,8 +465,8 @@ class PipelineStageRunner:
 
 
 def drop_scores(detections: list[DetectionResponse]) -> None:
-    """Remove the per-class scores from every classification, keeping the logits
-    they are computed from. Runs after the filters, which route by label."""
+    """Remove each classification's per-class scores and keep its logits. Runs
+    after the filters, which route by label."""
     for detection in detections:
         for classification in detection.classifications:
             if not classification.logits:
