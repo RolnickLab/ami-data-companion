@@ -76,10 +76,6 @@ class Settings(BaseSettings):
     antenna_service_name: str = "AMI Data Companion"
     antenna_api_batch_size: int = 24
 
-    # Send each classification's per-class scores with its logits. Off sends logits
-    # only, for smaller results when the scores add nothing the logits don't.
-    include_scores: bool = True
-
     # Pipelines to offer, as a comma-separated list of slugs from PIPELINE_CHOICES in
     # trapdata/api/pipelines.py. The API server, the Antenna worker and pipeline registration
     # load models only for these pipelines. Empty means every pipeline.

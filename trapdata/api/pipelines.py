@@ -459,22 +459,29 @@ class PipelineStageRunner:
             detections_to_return += rejected_detections
             detections_for_next_pipeline_stage = passed_detections
 
-        if not settings.include_scores:
-            drop_scores(detections_to_return)
+        drop_per_class_output(detections_to_return, self.config)
         return detections_to_return
 
 
-def drop_scores(detections: list[DetectionResponse]) -> None:
-    """Remove each classification's per-class scores and keep its logits. Runs
-    after the filters, which route by label."""
+def drop_per_class_output(
+    detections: list[DetectionResponse], config: PipelineConfigRequest
+) -> None:
+    """Remove the per-class arrays the request left out, from every classification.
+    Runs after the filters, which route by label."""
+    if config.include_scores and config.include_logits:
+        return
+    kept = "scores" if config.include_scores else "logits"
     for detection in detections:
         for classification in detection.classifications:
-            if not classification.logits:
+            if not getattr(classification, kept):
                 raise ValueError(
-                    f"Classification by {classification.algorithm.key} has no logits, "
-                    "so its scores cannot be dropped"
+                    f"Classification by {classification.algorithm.key} has no {kept}, "
+                    "so the other per-class array cannot be dropped"
                 )
-            classification.scores = []
+            if not config.include_scores:
+                classification.scores = []
+            if not config.include_logits:
+                classification.logits = []
 
 
 def top_label_for_algorithm(
