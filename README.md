@@ -72,11 +72,13 @@ uv run ami test all
 
 - When the app GUI window opens, it will prompt you to select the root directory with your trapdata. Choose the directory with your sample images.
 
-- The first time you process an image the app will download all of the ML models needed, which can take some time. _The status is only visible in the console!_
+- Open **View Queue** and press **Start**. The status above the table shows which model is loading or which step is running. First use may take longer while models download.
 
-- **Important:** Look at the text in the console/terminal/shell to see the status of the application. The GUI may appear to hang or be stuck when scanning or processing a larger number of images, but it is not. For the time being, most feedback will only appear in the terminal.
+- Press **Pause** to finish the current batch or model load. Keep the app open and press **Resume** to continue with the next batch. The loader may already have taken images out of the queue, so the queued count can reach zero before processing finishes.
 
-- All progress and intermediate results are saved to a local database, so if you close the program or it crashes, the status will not be lost and you can pick up where it left off.
+- When scanning a large folder, check the terminal for import details. The queue screen reports processing errors and the terminal has the full log.
+
+- Completed work is saved in the local database. After closing the app, use **Queue unprocessed** to pick up unfinished work.
 
 - The cropped images, reports, cached models & local database are stored in the "user data" directory which can be changed in the Settings panel. By default, the user data directory is in one of the locations below, You
 

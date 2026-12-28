@@ -27,6 +27,7 @@
                 on_press: root.manager.current = "queue"
             Button:
                 text: "Choose Trap"
+                disabled: bool(app.queue and app.queue.running)
                 on_press: root.choose_root_directory() 
             Button:
                 text: "Export Events"
@@ -36,5 +37,6 @@
                 on_press: app.export_detections() 
             Button:
                 text: "Settings"
+                disabled: bool(app.queue and app.queue.running)
                 on_press: app.open_settings()
 

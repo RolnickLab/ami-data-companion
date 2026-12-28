@@ -270,7 +270,7 @@ class InferenceBaseClass:
             )
         dataloader_args = {
             "num_workers": 0 if self.single else self.num_workers,
-            "persistent_workers": False if self.single else True,
+            "persistent_workers": not self.single and self.num_workers > 0,
             "shuffle": False,
             "pin_memory": False if self.single else True,  # @TODO review this
         }
@@ -315,21 +315,23 @@ class InferenceBaseClass:
         return None
 
     @torch.no_grad()
-    def run(self):
+    def run(self, *, before_batch=None):
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
         logger.info(f"Running inference ({self.name})\n\n")
         num_batches_total = ceil(len(self.dataloader) / self.batch_size)
         for i, batch in enumerate(self.dataloader):
+            if before_batch is not None:
+                before_batch()
             if not batch:
                 # @TODO review this once we switch to streaming IterableDataset
-                logger.info(f"Batch {i+1} is empty, skipping")
+                logger.info(f"Batch {i + 1} is empty, skipping")
                 continue
 
             item_ids, batch_input = batch
 
             logger.info(
-                f"Processing batch {i+1}, about {num_batches_total-i} batches remaining ({self.name})"
+                f"Processing batch {i + 1}, about {num_batches_total - i} batches remaining ({self.name})"
             )
 
             # @TODO the StopWatch doesn't seem to work when there are multiple workers,
@@ -350,7 +352,7 @@ class InferenceBaseClass:
             logger.info(f"Saving results from {len(item_ids)} items")
 
             self.save_results(item_ids, batch_output, seconds_per_item=seconds_per_item)
-            logger.info(f"{self.name} Batch {i+1} -- Done\n\n")
+            logger.info(f"{self.name} Batch {i + 1} -- Done\n\n")
 
         logger.info(f"{self.name} -- Done")
 
