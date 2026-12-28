@@ -39,6 +39,7 @@ def show_settings():
     Display the current settings that have been detected.
     """
     print(settings)
+    print("Available localization models", list(ml.models.object_detectors))
 
 
 @cli.command(name="models")

@@ -4,6 +4,7 @@
 import json
 import os
 import pathlib
+import shutil
 import tempfile
 from typing import Union
 
@@ -69,6 +70,40 @@ def add_images(settings: PipelineSettings):
 
     num_images = images_in_queue(settings.database_url)
     logger.info(f"Images in queue: {num_images}")
+
+
+def test_anybug_saves_the_same_boxes_as_the_api(tmp_path):
+    from trapdata.api.models.localization import APIAnyBugDetector_YOLO26s_Mixed_v2
+    from trapdata.api.schemas import SourceImage
+    from trapdata.db import get_session
+    from trapdata.db.models import DetectedObject
+    from trapdata.ml.models import object_detectors
+
+    image_dir = tmp_path / "images"
+    image_dir.mkdir()
+    image = image_dir / "20220623043000-215-snapshot.jpg"
+    shutil.copy(
+        pathlib.Path(__file__).parent / "images" / "vermont" / image.name, image
+    )
+    settings = get_settings(f"sqlite+pysqlite:///{tmp_path / 'ami.db'}", image_dir)
+    setup_db(settings)
+    add_images(settings)
+
+    detector = object_detectors[APIAnyBugDetector_YOLO26s_Mixed_v2.name]
+    desktop = detector(db_path=settings.database_url, image_base_path=image_dir)
+    desktop.user_data_path = (
+        tmp_path  # Save crops here, keeping the shared weights cache.
+    )
+    desktop.run()
+    with get_session(settings.database_url) as session:
+        boxes = [obj.bbox for obj in session.query(DetectedObject).all()]
+
+    api = APIAnyBugDetector_YOLO26s_Mixed_v2(
+        source_images=[SourceImage(id="1", filepath=image)]
+    )
+    expected = [list(d.bbox.to_tuple()) for d in api.run()]
+    assert expected
+    assert sorted(boxes) == sorted(expected)
 
 
 def process_images(settings: PipelineSettings):

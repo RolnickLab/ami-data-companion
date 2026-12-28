@@ -113,6 +113,8 @@ Model weights and label maps are downloaded the first time each model is used. M
 
 The AMI Data Companion operates using a pipeline for data processing. By default it lists input images, finds detections in them, identifies which images need to be classified to moth species using a moth/nonmoth threshold, computes features for each object, and performs a photo-to-photo tracking procedure.
 
+To use AnyBug on your own images, choose **AnyBug Mixed v2.0 Detector** under **Settings > Models > Localization model** or set `AMI_LOCALIZATION_MODEL="AnyBug Mixed v2.0 Detector"` in `.env` before running `ami run`. AnyBug detects arthropods. The subsequent moth filter and species classifier still identify moths. Use `ami show models` to list the available detectors.
+
 ```sh
 ami --help
 ami test pipeline

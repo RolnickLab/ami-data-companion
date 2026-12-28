@@ -203,20 +203,12 @@ def test_yolo_loader_refuses_a_checkpoint_with_the_wrong_checksum(tmp_path):
         load_ultralytics_yolo(checkpoint, expected_sha256="0" * 64)
 
 
-def test_desktop_app_does_not_offer_api_only_detectors(monkeypatch):
-    """The desktop app reads images through a database queue that collates
-    tensors, which the YOLO detectors do not accept, so they are API-only.
+def test_desktop_app_offers_anybug_but_not_the_api_wrappers():
+    from trapdata.ml.models import ObjectDetectorChoice, object_detectors
 
-    The choices include every descendant of ObjectDetector, so the AnyBug
-    detector, two levels down, would be offered if it were not marked api_only.
-    """
-    from trapdata.ml.models import desktop_object_detectors, object_detectors
-
-    assert AnyBugObjectDetector_YOLO26s_Mixed_v2 not in desktop_object_detectors()
-    assert not any(model.api_only for model in object_detectors.values())
-
-    monkeypatch.setattr(AnyBugObjectDetector_YOLO26s_Mixed_v2, "api_only", False)
-    assert AnyBugObjectDetector_YOLO26s_Mixed_v2 in desktop_object_detectors()
+    model = AnyBugObjectDetector_YOLO26s_Mixed_v2
+    assert object_detectors[ObjectDetectorChoice(model.name).value] is model
+    assert not any(detector.api_only for detector in object_detectors.values())
 
 
 # Runs in a fresh interpreter. It replaces the network entry points with
