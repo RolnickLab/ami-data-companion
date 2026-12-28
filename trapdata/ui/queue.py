@@ -43,15 +43,13 @@ class QueueStatusTable(BoxLayout):
         self.clear_widgets()
 
         data = self.get_queue_data()
-        num_rows = len(data) + 3
+        num_rows = len(data)
         num_cols = max([len(row) for row in data])
         table = GridLayout(
             rows=num_rows,
             cols=num_cols,
             padding=10,
             spacing=10,
-            row_default_height=80,
-            # row_force_default=True,
         )
 
         header = data.pop(0)
@@ -97,43 +95,29 @@ class QueueStatusTable(BoxLayout):
 
         queues = list(all_queues(app.db_path, app.image_base_path).items())
 
-        def hacky_status(queue, previous_queue=None):
-            # Temporary solution until we have a process for each queue
-            if not app.queue:
-                return "Not Ready"
-            elif not app.queue.running:
-                return "Stopped"
-            elif queue.queue_count() <= 0:
-                return "Stopped"
-            elif previous_queue and previous_queue.queue_count() > 0:
-                return "Stopped"
-            elif not previous_queue and queue.queue_count() > 0:
-                return "Running"
-            elif queue.queue_count() > 0:
-                return "Running"
-            else:
-                return "Unknown"
-
-        for i, (name, queue) in enumerate(queues):
-            clear_button = Button(text="Deque all")
+        running = app.queue and app.queue.running
+        for name, queue in queues:
+            clear_button = Button(text="Dequeue all")
             clear_button.bind(on_release=partial(queue.clear_queue))
             add_button = Button(
                 text="Queue \nunprocessed", halign="center"
             )  # Add remaining unprocessed
             add_button.bind(on_release=partial(queue.add_unprocessed))
 
-            # try:
-            #     previous_queue = queues[i - 1][1]
-            # except IndexError:
-            #     previous_queue = None
-            # status = hacky_status(queue, previous_queue)
-            status = "Running" if app.queue and app.queue.running else "Stopped"
+            add_button.disabled = clear_button.disabled = bool(running)
+            queued = queue.queue_count()
+            if running and app.queue.progress.active_queue == name:
+                status = "Paused" if app.queue.paused else "Running"
+            elif queued:
+                status = "Waiting"
+            else:
+                status = "-"
 
             rows.append(
                 [
                     name.replace(" ", " \n"),
                     queue.unprocessed_count(),
-                    queue.queue_count(),
+                    queued,
                     queue.done_count(),
                     status,
                     [add_button, clear_button],

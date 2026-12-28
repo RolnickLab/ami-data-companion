@@ -8,6 +8,16 @@
         padding: 0
         spacing: 0
 
+        Label:
+            text: app.queue.status_str if app.queue else "Ready"
+            size_hint_y: None
+            height: dp(56)
+            text_size: self.width - dp(24), self.height
+            halign: "left"
+            valign: "middle"
+            shorten: True
+            shorten_from: "right"
+
         QueueStatusTable:
             padding: 0
             spacing: 0
@@ -21,11 +31,16 @@
                 text: "Back"
                 on_press: root.exit()
             Button:
-                text: "Start"
-                on_press: app.start_queue()
+                text: "Resume" if app.queue and app.queue.paused else "Start"
+                disabled: not app.queue or (app.queue.running and not app.queue.paused)
+                on_press:
+                    app.start_queue()
+                    root.refresh()
             Button:
-                text: " " # No stop method available
+                text: "Pausing..." if app.queue and app.queue.pausing else "Pause"
+                disabled: not app.queue or not app.queue.running or app.queue.pausing or app.queue.paused
                 on_press: app.stop_queue()
             Button:
                 text: "Settings"
+                disabled: bool(app.queue and app.queue.running)
                 on_press: app.open_settings()

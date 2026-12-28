@@ -7,7 +7,6 @@ import pathlib
 # import multiprocessing
 import threading
 import time
-from functools import partial
 
 import kivy
 from kivy.app import App
@@ -15,7 +14,6 @@ from kivy.clock import Clock
 from kivy.core.window import Window
 from kivy.properties import (
     BooleanProperty,
-    NumericProperty,
     ObjectProperty,
     StringProperty,
 )
@@ -34,7 +32,7 @@ from trapdata.db.models.events import (
 )
 from trapdata.db.models.queue import clear_all_queues
 from trapdata.settings import Settings
-from trapdata.ui.pipeline import start_pipeline
+from trapdata.ui.pipeline import PipelineProgress, start_pipeline
 
 from .menu import DataMenuScreen
 from .playback import ImagePlaybackScreen
@@ -48,110 +46,76 @@ kivy.require("2.1.0")
 # @TODO move this class to the db.models.queue module, it shouldn't be a Kivy object
 class Queue(Label):
     app = ObjectProperty()
-    status_str = StringProperty(defaultvalue="")
-    total_in_queue = NumericProperty(defaultvalue=0)
+    status_str = StringProperty("Ready")
+    running = BooleanProperty(False)
+    paused = BooleanProperty(False)
+    pausing = BooleanProperty(False)
     clock = ObjectProperty(allownone=True)
-
-    running = BooleanProperty(defaultvalue=False)
     bgtask = ObjectProperty(allownone=True)
 
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        logger.debug("Initializing queue status and starting DB polling")
+    def start(self, *args, single: bool = False):
+        if self.running:
+            if self.paused:
+                self.progress.resume.set()
+                self.paused = False
+                self.status_str = self.progress.stage
+            return
+        self.progress = PipelineProgress()
+        self.status_str = self.progress.stage
+        self.paused = self.pausing = False
+        self.running = True
+        self.bgtask = threading.Thread(
+            target=self._process,
+            args=(self.app.db_path, self.app.image_base_path, self.app.config, single),
+            daemon=True,
+            name="Trapdata Queue Processor",
+        )
+        self.bgtask.start()
+        self.clock = Clock.schedule_interval(self.check_queue, 0.25)
+
+    def _process(self, db_path, image_base_path, config, single):
+        try:
+            start_pipeline(db_path, image_base_path, config, single, self.progress)
+        except Exception as error:
+            logger.exception("Queue processing failed")
+            self.progress.stage = f"{self.progress.stage} failed: {error}"
+        else:
+            self.progress.stage = "Processing complete"
 
     def check_queue(self, *args):
-        if not self.bgtask:
-            self.running = False
-        else:
-            try:
-                new_status = self.bgtask.is_alive()
-                if self.running and new_status is False:
-                    # Pipeline went from running to stopped, reload stats on menu screen
-                    menu = self.app.screen_manager.get_screen("menu")
-                    if menu:
-                        menu.reload()
-                self.running = self.bgtask.is_alive()
-            except ValueError:
-                self.running = False
-                self.bgtask = None
-            else:
-                # logger.debug(f"Child process status: {self.bgtask}")
-                pass
-
-    def on_running(self, *args):
-        if self.running:
-            if not self.clock:
-                logger.debug("Scheduling queue check")
-                self.clock = Clock.schedule_interval(self.check_queue, 1)
-            self.status_str = "Running"
-        else:
-            # logger.debug("Unscheduling queue check")
-            # Clock.unschedule(self.clock)
-            self.status_str = "Stopped"
-        if self.bgtask:
-            logger.info(f"Background task changed status: {self.bgtask}")
-
-    def start(self, *args, single: bool = False):
-        # @NOTE can't change a widget property from a bg thread
-        if not self.running:
-            if self.bgtask:
-                self.cleanup()
-            logger.info("Starting queue")
-            task_name = "Trapdata Queue Processor"
-            self.bgtask = threading.Thread(
-                target=partial(
-                    start_pipeline,
-                    db_path=self.app.db_path,
-                    image_base_path=self.app.image_base_path,
-                    config=self.app.config,
-                    single=single,
-                ),
-                daemon=True,  # PyTorch will be killed abruptly, leaving memory in GPU
-                name=task_name,
-            )
-            logger.info(f"Starting child process {self.bgtask}")
-            self.bgtask.start()
-            logger.info(f"Started child process {self.bgtask}")
-            self.running = True
+        if self.bgtask.is_alive():
+            if self.progress.paused.is_set() and not self.progress.resume.is_set():
+                self.pausing = False
+                self.paused = True
+                self.status_str = (
+                    f"Paused - {self.progress.stage}. Keep the app open to resume."
+                )
+            elif not self.pausing:
+                self.status_str = self.progress.stage
+            return
+        self.status_str = self.progress.stage
+        self.paused = False
+        self.pausing = self.running = False
+        self.clock = self.bgtask = None
+        menu = self.app.screen_manager.get_screen("menu")
+        menu.reload()
+        return False
 
     def stop(self, *args):
-        logger.warn(
-            "Stop not implemented. It's not possible to kill a background thread"
-        )
-        # The following code is for background Processes
-        # if self.bgtask:
-        #    try:
-        #        logger.info(f"Killing child process {self.bgtask}")
-        #        # self.bgtask.terminate()
-        #        self.bgtask.kill()
-        #        logger.info(f"Waiting for {self.bgtask}")
-        #        self.bgtask.join()
-        #    except ValueError:
-        #        self.bgtask = None
-        #    else:
-        #        self.cleanup()
-
-    def cleanup(self, *args):
-        logger.debug("No cleanup implemented for background thread")
-        # The following code is for background Processes
-        # if self.bgtask:
-        #     try:
-        #         logger.info(f"Cleaning up {self.bgtask}")
-        #         self.bgtask.close()
-        #     except ValueError:
-        #         pass
-        #     finally:
-        #         self.bgtask = None
+        if self.running and not self.paused:
+            self.pausing = True
+            self.status_str = "Pausing after the current step..."
+            self.progress.resume.clear()
 
     def clear(self):
-        self.stop()
-        clear_all_queues(self.app.db_path, self.app.image_base_path)
+        if not self.running:
+            clear_all_queues(self.app.db_path, self.app.image_base_path)
 
 
 class TrapDataApp(App):
     # @TODO this db_session is not currently used, but may be more
     # convenient that the current usage of DB sessions.
-    queue = ObjectProperty()
+    queue = ObjectProperty(rebind=True)
     image_base_path = StringProperty(allownone=True)
     screen_manager = ObjectProperty()
     use_kivy_settings = False
@@ -226,6 +190,8 @@ class TrapDataApp(App):
         if self.screen_manager.current == "menu":
             self.screen_manager.current_screen.image_base_path = self.image_base_path
 
+        if self.queue and self.queue.running:
+            return
         if self.queue and self.queue.clock:
             Clock.unschedule(self.queue.clock)
         self.queue = Queue(app=self)
@@ -281,6 +247,12 @@ class TrapDataApp(App):
             },
         )
         # config.write()
+
+    def open_settings(self, *args):
+        # F1 also opens the settings, even when the buttons are disabled.
+        if self.queue and self.queue.running:
+            return False
+        return super().open_settings(*args)
 
     def build_settings(self, settings):
         kivy_settings = {}

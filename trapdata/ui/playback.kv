@@ -74,6 +74,7 @@
                 halign: "center"
             Button:
                 text: "Process\nNow *"
+                disabled: bool(app.queue and app.queue.running)
                 on_press: root.ids.image_preview.process_now() 
                 halign: "center"
             Button:
