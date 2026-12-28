@@ -284,10 +284,11 @@ class TrapDataApp(App):
 
     def build_settings(self, settings):
         kivy_settings = {}
-        properties = Settings.schema()["properties"]  # Main list of settings
-        definitions = Settings.schema()["definitions"]  # Enum choices for drop-downs
-        for key, options in properties.items():
-            section = options.get("kivy_section", "Other")
+        # Pydantic 2 no longer copies Config.fields into its JSON schema.
+        for key, options in Settings.Config.fields.items():
+            section = options["kivy_section"]
+            if not self.config.has_option(section, key):
+                continue
             type_ = options.get("kivy_type", "string")
             kivy_settings.setdefault(section, [])
             setting = {
@@ -297,11 +298,9 @@ class TrapDataApp(App):
                 "desc": options["description"],
                 "section": section,
             }
-            # @TODO the following seems sketchy, is there a parser for this format? (OpenAPI?)
-            if type_ == "options" and "allOf" in options:
-                choice_type = options["allOf"][0]["$ref"].split("/")[-1]
-                choices = definitions[choice_type]["enum"]
-                setting["options"] = choices
+            if type_ == "options":
+                choices = Settings.model_fields[key].annotation
+                setting["options"] = [choice.value for choice in choices]
             kivy_settings[section].append(setting)
 
         for section, items in kivy_settings.items():

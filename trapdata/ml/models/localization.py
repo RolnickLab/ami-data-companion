@@ -55,10 +55,13 @@ class LocalizationIterableDatabaseDataset(torch.utils.data.IterableDataset):
 
                 # Only yield if we have valid images
                 if valid_transforms:
-                    item_ids = torch.utils.data.default_collate(
-                        [record.id for record in valid_records]
-                    )
+                    item_ids = [record.id for record in valid_records]
+                    # YOLO does its own resizing and batching on whole images.
+                    if isinstance(valid_transforms[0], PIL.Image.Image):
+                        yield item_ids, valid_transforms
+                        continue
 
+                    item_ids = torch.utils.data.default_collate(item_ids)
                     # Try batch collation first, fall back to list if sizes differ
                     try:
                         batch_data = torch.utils.data.default_collate(valid_transforms)
@@ -468,9 +471,8 @@ class YoloOBBObjectDetector(ObjectDetector):
     A subclass sets the model settings: ``name``, ``weights_path``,
     ``weights_sha256``, ``category_map``, ``imgsz`` and the thresholds.
 
-    These detectors are API-only. The desktop app reads images through a
-    database queue that collates tensors, and this class takes PIL images or
-    tensors and does not write detections to the desktop database.
+    Keep this base class out of the desktop choices. Concrete detectors
+    can opt in by setting api_only = False.
     """
 
     api_only = True
@@ -491,7 +493,8 @@ class YoloOBBObjectDetector(ObjectDetector):
 
     def get_transforms(self):
         # Ultralytics letterboxes and normalizes the image itself.
-        return lambda pil_image: pil_image
+        # An empty Compose is an identity transform that workers can pickle.
+        return torchvision.transforms.Compose([])
 
     def get_model(self):
         logger.debug(f"Loading YOLO weights: {self.weights}")
@@ -499,7 +502,9 @@ class YoloOBBObjectDetector(ObjectDetector):
         return load_ultralytics_yolo(self.weights, self.weights_sha256)
 
     def get_dataloader(self):
-        """Collate batches as lists, because PIL images cannot be stacked."""
+        """The desktop queue already yields batches. Only the API needs collation."""
+        if isinstance(self.dataset, LocalizationIterableDatabaseDataset):
+            return super().get_dataloader()
 
         def collate_as_lists(batch):
             return [b[0] for b in batch], [b[1] for b in batch]
@@ -518,7 +523,7 @@ class YoloOBBObjectDetector(ObjectDetector):
     def predict_batch(self, batch):
         """Run the model on a batch and return one Ultralytics result per image.
 
-        The batch is a list of PIL images (the API dataset), or a (B, C, H, W)
+        The batch is a list of PIL images (API or desktop), or a (B, C, H, W)
         tensor or list of (C, H, W) tensors in RGB [0, 1] (the Antenna worker's
         dataset). Both are converted to BGR uint8 arrays, so Ultralytics gets
         the same pixels on both paths and does not rotate an image by its EXIF
@@ -597,10 +602,11 @@ class YoloOBBObjectDetector(ObjectDetector):
         return detections
 
     def save_results(self, item_ids, batch_output, *args, **kwargs):
-        # The API wrapper saves the results; this class has no desktop database.
-        raise NotImplementedError(
-            f"{self.name} is API-only; use its API wrapper to save results."
-        )
+        boxes = [
+            [[d.x1, d.y1, d.x2, d.y2] for d in detections]
+            for detections in batch_output
+        ]
+        super().save_results(item_ids, boxes, *args, **kwargs)
 
 
 class AnyBugObjectDetector_YOLO26s_Mixed_v2(YoloOBBObjectDetector):
@@ -628,6 +634,7 @@ class AnyBugObjectDetector_YOLO26s_Mixed_v2(YoloOBBObjectDetector):
     which is the text Ultralytics writes into every checkpoint it saves.
     """
 
+    api_only = False
     name = "AnyBug Mixed v2.0 Detector"
     # Antenna stores the key on every detection, so it is fixed here rather than
     # derived from the name, which would give "anybug_mixed_v20_detector".
